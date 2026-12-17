@@ -13,9 +13,20 @@
  *   MAIN-world bridge and Spotify Play/Pause fallback adapters.
  */
 (() => {
-  if (window.__wtContentScriptLoaded) {
+  const CONTENT_SCRIPT_BUILD = (() => {
+    try {
+      return chrome.runtime.getManifest().version || 'unknown';
+    } catch (_err) {
+      return 'unknown';
+    }
+  })();
+
+  // An older content script can remain in a tab after the extension reloads.
+  // Skip only a duplicate of this build so injection can install current handlers.
+  if (window.__wtContentScriptBuild === CONTENT_SCRIPT_BUILD) {
     return;
   }
+  window.__wtContentScriptBuild = CONTENT_SCRIPT_BUILD;
   window.__wtContentScriptLoaded = true;
 
   const IS_TOP_FRAME = (() => {
@@ -67,6 +78,7 @@
   let ghostTopRatio = 0.5;
   let suppressNextGhostClick = false;
   let hasActiveSessionRoom = false;
+  let hasSignaledEmbeddedMedia = false;
 
   let lastObservedHref = window.location.href;
   let lastNotifiedUrl = window.location.href;
@@ -804,6 +816,9 @@
   }
 
   function attachToBestMedia() {
+    if (!IS_TOP_FRAME) {
+      signalTopFrameForEmbeddedMedia();
+    }
     const candidate = findTargetMedia();
     if (!candidate) {
       if (activeMedia && (!document.contains(activeMedia) || !hasMediaSource(activeMedia))) {
@@ -1481,28 +1496,32 @@
     if (isSpotifyHost() && getSpotifyPlayPauseButton()) {
       return true;
     }
-    const mediaEls = collectMediaElements(document.documentElement || document);
-    for (const el of mediaEls) {
-      if (el.tagName === 'VIDEO') {
-        if (hasMediaSource(el)) {
-          return true;
-        }
-        try {
-          const rect = el.getBoundingClientRect();
-          if (rect.width >= 80 && rect.height >= 45) {
-            return true;
-          }
-        } catch (_err) {
-          // Ignore layout errors.
-        }
-      } else if (el.tagName === 'AUDIO' && hasMediaSource(el)) {
-        const duration = Number.isFinite(el.duration) ? el.duration : 0;
-        if (el.duration === Infinity || duration === 0 || duration > 5) {
-          return true;
-        }
-      }
+    // Mount as soon as a media element exists, even before it has metadata,
+    // dimensions, or a playable source.
+    return collectMediaElements(document.documentElement || document).length > 0;
+  }
+
+  function signalTopFrameForEmbeddedMedia() {
+    if (IS_TOP_FRAME || hasSignaledEmbeddedMedia) {
+      return;
     }
-    return false;
+    if (collectMediaElements(document.documentElement || document).length === 0) {
+      return;
+    }
+
+    hasSignaledEmbeddedMedia = true;
+    const response = safeSendMessage({ type: 'WT_FRAME_MEDIA_DETECTED' });
+    if (response && typeof response.then === 'function') {
+      response
+        .then((result) => {
+          if (!result || !result.ok) {
+            hasSignaledEmbeddedMedia = false;
+          }
+        })
+        .catch(() => {
+          hasSignaledEmbeddedMedia = false;
+        });
+    }
   }
 
   function maybeAutoMountGhostTab() {
@@ -1916,6 +1935,14 @@
           ...message,
           type: 'VIDEO_EVENT',
         });
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'WT_FRAME_MEDIA_DETECTED') {
+      if (!drawerHost || !document.contains(drawerHost)) {
+        ensureDrawer();
       }
       sendResponse({ ok: true });
       return false;

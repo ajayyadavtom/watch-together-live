@@ -398,6 +398,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.type === 'WT_FRAME_MEDIA_DETECTED') {
+    const tabId = sender?.tab?.id;
+    if (typeof tabId !== 'number' || sender.frameId === 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+
+    const notifyTopFrame = () =>
+      chrome.tabs.sendMessage(
+        tabId,
+        { type: 'WT_FRAME_MEDIA_DETECTED' },
+        { frameId: 0 }
+      );
+
+    notifyTopFrame()
+      .then(() => sendResponse({ ok: true }))
+      .catch(async () => {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId, frameIds: [0] },
+            files: ['content.js'],
+          });
+          await notifyTopFrame();
+          sendResponse({ ok: true });
+        } catch (_err) {
+          sendResponse({ ok: false });
+        }
+      });
+    return true;
+  }
+
   if (message.type === 'GET_CURRENT_TAB_INFO') {
     sendResponse({
       ok: true,

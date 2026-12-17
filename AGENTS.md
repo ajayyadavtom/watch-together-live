@@ -61,6 +61,9 @@ Declared in `manifest.json`:
 8. `SET_CAPTION` / `RENDER_CAPTION` / `CLEAR_CAPTION` / `EMOJI_REACTION` (**`sidepanel.js` → top-frame `content.js`**)
    - Renders or clears `#wt-live-captions` and spawns floating reactions on `#wt-emoji-layer` in the top frame only.
 
+9. `WT_FRAME_MEDIA_DETECTED` (**child-frame `content.js` → `background.js` → top-frame `content.js`**)
+   - Mounts the ghost tab when media exists only inside an embedded player iframe.
+
 ### Netflix Main-World Bridge (`window.postMessage` on `https://www.netflix.com/*`)
 - `NETFLIX_GET_STATE` → `NETFLIX_STATE_RESULT` (`source: 'wt-content-netflix'` / `'wt-netflix-bridge'`).
 - `NETFLIX_COMMAND` → `NETFLIX_COMMAND_RESULT` (`action`, `currentTime`, `paused`, `playbackRate`), invoking `videoPlayer.getVideoPlayerBySessionId(sessionId)` methods (`play()`, `pause()`, `seek(timeSec * 1000)`, `setPlaybackRate(rate)`).
