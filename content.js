@@ -1839,6 +1839,11 @@
       return false;
     }
 
+    if (message.type === 'WT_CONTENT_PING') {
+      sendResponse({ ok: true, build: CONTENT_SCRIPT_BUILD });
+      return false;
+    }
+
     // All-frames media query from background.js
     if (message.type === 'WT_FRAME_GET_STATE' && message.wtRequestId) {
       getVideoStateResponse().then((state) => {

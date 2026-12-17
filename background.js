@@ -282,6 +282,25 @@ chrome.action.onClicked.addListener(async (tab) => {
     return;
   }
   try {
+    let contentState = null;
+    try {
+      contentState = await chrome.tabs.sendMessage(
+        tab.id,
+        { type: 'WT_CONTENT_PING' },
+        { frameId: 0 }
+      );
+    } catch (_pingErr) {
+      // The content script is not installed in this tab yet.
+    }
+
+    const currentBuild = chrome.runtime.getManifest().version;
+    if (!contentState || contentState.build !== currentBuild) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        files: ['content.js'],
+      });
+    }
+
     await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' }, { frameId: 0 });
   } catch (_err) {
     if (isInjectableHttpUrl(tab.url)) {

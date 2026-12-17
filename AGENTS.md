@@ -44,24 +44,26 @@ Declared in `manifest.json`:
 ### Extension Runtime & Tab Messages (`chrome.runtime.sendMessage` / `chrome.tabs.sendMessage`)
 1. `PING_BACKGROUND` (**Caller → `background.js`**)
    - Service worker health check; responds `{ ok: true }`.
-2. `TOGGLE_DRAWER` / `WT_TOGGLE_DRAWER` / `OPEN_DRAWER` / `WT_CLOSE_DRAWER` / `HIDE_DRAWER` (**`background.js` / `sidepanel.js` → top-frame `content.js`**)
+2. `WT_CONTENT_PING` (**`background.js` → top-frame `content.js`**)
+   - Reports the content script build so the action handler can replace stale scripts before toggling the drawer.
+3. `TOGGLE_DRAWER` / `WT_TOGGLE_DRAWER` / `OPEN_DRAWER` / `WT_CLOSE_DRAWER` / `HIDE_DRAWER` (**`background.js` / `sidepanel.js` → top-frame `content.js`**)
    - Controls collapsible right-side drawer visibility (`#wt-drawer-host`, `#wt-drawer-container`, `#wt-ghost-tab`) and persists `drawerOpen` in `chrome.storage.session`.
-3. `VIDEO_EVENT` (**`content.js` (top or child iframe) → `sidepanel.js` & `background.js`**)
+4. `VIDEO_EVENT` (**`content.js` (top or child iframe) → `sidepanel.js` & `background.js`**)
    - Fired on local `<video>` / `<audio>` `play`, `pause`, `seeked`, or `ratechange` events (or Spotify fallback Play/Pause changes) whenever `isRemoteAction === false`.
    - Payload: `{ type: 'VIDEO_EVENT', eventId, action: 'play' | 'pause' | 'seek' | 'ratechange', currentTime, duration, isLive, paused, playbackRate, url, title, timestamp }`.
    - When `sender.frameId !== 0`, `background.js` relays `CHILD_FRAME_VIDEO_EVENT` (scoped by `sender.tab.id`) to the owning tab's top frame (`frameId: 0`) so `#wt-drawer-iframe` receives embedded player events.
-4. `TAB_GET_VIDEO_STATE` / `WT_FRAME_GET_STATE` / `WT_FRAME_STATE_RESULT` (**`sidepanel.js` → `background.js` ↔ all frames `content.js`**)
+5. `TAB_GET_VIDEO_STATE` / `WT_FRAME_GET_STATE` / `WT_FRAME_STATE_RESULT` (**`sidepanel.js` → `background.js` ↔ all frames `content.js`**)
    - `background.js` broadcasts `WT_FRAME_GET_STATE` across all frames of `tabId`, scores candidate media states (`WT_FRAME_STATE_RESULT`) across top frame, child iframes, Shadow DOM, Netflix bridge, and Spotify fallback, and merges top-level `tab.url` / `tab.title`.
-5. `TAB_REMOTE_VIDEO_COMMAND` / `REMOTE_VIDEO_COMMAND` / `WT_COMMAND_RESULT` (**`sidepanel.js` → `background.js` → all frames `content.js`**)
+6. `TAB_REMOTE_VIDEO_COMMAND` / `REMOTE_VIDEO_COMMAND` / `WT_COMMAND_RESULT` (**`sidepanel.js` → `background.js` → all frames `content.js`**)
    - Forwards `{ action: 'play' | 'pause' | 'seek' | 'sync' | 'ratechange', currentTime, paused, playbackRate }` to all frames in the active tab under the `isRemoteAction` lock (`>= 350ms`) and `0.6s` drift tolerance.
-6. `TAB_URL_CHANGED` / `VIDEO_URL_CHANGED` (**`background.js` / `content.js` → `sidepanel.js`**)
+7. `TAB_URL_CHANGED` / `VIDEO_URL_CHANGED` (**`background.js` / `content.js` → `sidepanel.js`**)
    - Fired on SPA route updates via `chrome.tabs.onUpdated` (`changeInfo.url`), `popstate`, `hashchange`, `yt-navigate-finish`, `window.navigation`, and URL mutation checks.
-7. `GET_SESSION_STATE` / `SET_SESSION_STATE` / `CLEAR_SESSION_ROOM` / `GET_CURRENT_TAB_INFO` (**`content.js` / `sidepanel.js` → `background.js`**)
+8. `GET_SESSION_STATE` / `SET_SESSION_STATE` / `CLEAR_SESSION_ROOM` / `GET_CURRENT_TAB_INFO` (**`content.js` / `sidepanel.js` → `background.js`**)
    - Manages `chrome.storage.session` keys (`roomId`, `role`, `drawerOpen`, `sessionTabId`, `lastSharedUrl`) and resolves the host `tabId` for embedded drawers.
-8. `SET_CAPTION` / `RENDER_CAPTION` / `CLEAR_CAPTION` / `EMOJI_REACTION` (**`sidepanel.js` → top-frame `content.js`**)
+9. `SET_CAPTION` / `RENDER_CAPTION` / `CLEAR_CAPTION` / `EMOJI_REACTION` (**`sidepanel.js` → top-frame `content.js`**)
    - Renders or clears `#wt-live-captions` and spawns floating reactions on `#wt-emoji-layer` in the top frame only.
 
-9. `WT_FRAME_MEDIA_DETECTED` (**child-frame `content.js` → `background.js` → top-frame `content.js`**)
+10. `WT_FRAME_MEDIA_DETECTED` (**child-frame `content.js` → `background.js` → top-frame `content.js`**)
    - Mounts the ghost tab when media exists only inside an embedded player iframe.
 
 ### Netflix Main-World Bridge (`window.postMessage` on `https://www.netflix.com/*`)
