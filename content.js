@@ -782,12 +782,18 @@
     }
     if (isDrawerCollapsed) {
       drawerContainer.classList.add('wt-drawer-collapsed');
+      drawerContainer.style.setProperty('transform', 'translateX(100%)', 'important');
+      drawerContainer.style.setProperty('pointer-events', 'none', 'important');
       drawerEdgeTab.classList.remove('wt-edge-hidden');
+      drawerEdgeTab.style.setProperty('display', 'inline-flex', 'important');
     } else {
       unreadCount = 0;
       updateUnreadBadgeUI();
       drawerContainer.classList.remove('wt-drawer-collapsed');
+      drawerContainer.style.setProperty('transform', 'translateX(0)', 'important');
+      drawerContainer.style.setProperty('pointer-events', 'auto', 'important');
       drawerEdgeTab.classList.add('wt-edge-hidden');
+      drawerEdgeTab.style.setProperty('display', 'none', 'important');
     }
     postMessageToIframe({
       source: 'wt-drawer-host',
@@ -820,9 +826,21 @@
     }
 
     if (!drawerContainer || !document.contains(drawerContainer)) {
+      // Remove any orphaned drawer containers left behind across extension reloads.
+      const existingContainers = document.querySelectorAll ? document.querySelectorAll(`#${DRAWER_CONTAINER_ID}`) : [];
+      for (const stale of existingContainers) {
+        stale.remove();
+      }
+      const existingContainerById = document.getElementById(DRAWER_CONTAINER_ID);
+      if (existingContainerById) {
+        existingContainerById.remove();
+      }
+
       drawerContainer = document.createElement('div');
       drawerContainer.id = DRAWER_CONTAINER_ID;
       drawerContainer.className = 'wt-drawer-collapsed';
+      drawerContainer.style.setProperty('transform', 'translateX(100%)', 'important');
+      drawerContainer.style.setProperty('pointer-events', 'none', 'important');
 
       drawerIframe = document.createElement('iframe');
       drawerIframe.id = DRAWER_IFRAME_ID;
@@ -835,6 +853,15 @@
     }
 
     if (!drawerEdgeTab || !document.contains(drawerEdgeTab)) {
+      const existingTabs = document.querySelectorAll ? document.querySelectorAll(`#${DRAWER_EDGE_TAB_ID}`) : [];
+      for (const staleTab of existingTabs) {
+        staleTab.remove();
+      }
+      const existingTabById = document.getElementById(DRAWER_EDGE_TAB_ID);
+      if (existingTabById) {
+        existingTabById.remove();
+      }
+
       drawerEdgeTab = document.createElement('button');
       drawerEdgeTab.id = DRAWER_EDGE_TAB_ID;
       drawerEdgeTab.type = 'button';
@@ -896,7 +923,7 @@
   }
 
   window.addEventListener('message', (event) => {
-    if (!drawerIframe || event.source !== drawerIframe.contentWindow || event.origin !== EXTENSION_ORIGIN) {
+    if (event.origin !== EXTENSION_ORIGIN) {
       return;
     }
     const data = event.data;
@@ -976,6 +1003,23 @@
     if (message.type === 'TOGGLE_DRAWER') {
       toggleDrawer();
       sendResponse({ ok: true, collapsed: isDrawerCollapsed });
+      return false;
+    }
+
+    if (message.type === 'HIDE_DRAWER') {
+      if (drawerContainer) {
+        setDrawerCollapsed(true);
+      }
+      sendResponse({ ok: true, collapsed: true });
+      return false;
+    }
+
+    if (message.type === 'OPEN_DRAWER') {
+      if (!drawerContainer || !document.contains(drawerContainer)) {
+        ensureDrawer();
+      }
+      setDrawerCollapsed(false);
+      sendResponse({ ok: true, collapsed: false });
       return false;
     }
 

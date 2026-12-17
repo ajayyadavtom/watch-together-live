@@ -114,6 +114,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
+  if (message.type === 'HIDE_DRAWER' || message.type === 'OPEN_DRAWER') {
+    const tabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
+    if (tabId !== null) {
+      chrome.tabs.sendMessage(tabId, { type: message.type }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
   if (message.type === 'START_TRANSLATION') {
     startTranslation(message, sender).then(sendResponse).catch((error) => {
       console.error('[WatchTogether] Failed to start translation:', error);
