@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WatchTogether Live</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">WT</span>
+          <div class="brand-copy">
+            <h1 class="brand-title">WatchTogether</h1>
+            <span class="brand-subtitle">Live P2P Sync</span>
+          </div>
+        </div>
+        <div
+          id="connection-badge"
+          class="status-badge status-disconnected"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-badge-text">Disconnected</span>
+        </div>
+      </header>
+
+      <section class="meta-strip" aria-label="Profile and tab status">
+        <div class="name-field">
+          <label for="display-name-input" class="sr-only">Display Name</label>
+          <input
+            id="display-name-input"
+            class="name-input"
+            type="text"
+            maxlength="24"
+            placeholder="Your display name"
+            autocomplete="nickname"
+          />
+        </div>
+        <button
+          id="refresh-tab-btn"
+          class="tab-pill tab-pill-none"
+          type="button"
+          title="Click to re-check video player on active tab"
+        >
+          <span class="tab-pill-dot" aria-hidden="true"></span>
+          <span id="tab-video-status">Checking tab...</span>
+        </button>
+      </section>
+
+      <section id="alert-banner" class="alert-banner hidden" role="alert">
+        <span id="alert-banner-text"></span>
+        <button id="alert-dismiss-btn" class="icon-btn" type="button" aria-label="Dismiss alert">
+          &times;
+        </button>
+      </section>
+
+      <section class="room-card" aria-label="Room controls">
+        <!-- Lobby View -->
+        <div id="room-lobby" class="room-lobby">
+          <button id="create-room-btn" class="btn btn-primary btn-full" type="button">
+            Create Room
+          </button>
+
+          <div class="divider">
+            <span>or join an existing room</span>
+          </div>
+
+          <form id="join-room-form" class="join-row" novalidate>
+            <label for="room-id-input" class="sr-only">Room ID</label>
+            <input
+              id="room-id-input"
+              class="text-input"
+              type="text"
+              placeholder="Enter Room ID (e.g. wt-7k9m2p)"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="join-room-btn" class="btn btn-secondary" type="submit">
+              Join
+            </button>
+          </form>
+        </div>
+
+        <!-- Active Room View -->
+        <div id="room-active" class="room-active hidden">
+          <div class="room-active-top">
+            <div class="room-code-group">
+              <span id="room-role-badge" class="role-chip">Host</span>
+              <code id="active-room-id" class="room-code">—</code>
+              <button
+                id="copy-room-btn"
+                class="btn btn-ghost btn-xs"
+                type="button"
+                title="Copy Room ID"
+              >
+                Copy
+              </button>
+            </div>
+            <span id="peer-count-label" class="peer-count">0 peers</span>
+          </div>
+
+          <div class="room-active-footer">
+            <span id="sync-activity-text" class="sync-activity">
+              Ready to sync playback
+            </span>
+            <div class="room-actions">
+              <button
+                id="sync-now-btn"
+                class="btn btn-ghost btn-xs"
+                type="button"
+                title="Push current tab timestamp and play/pause state to room"
+              >
+                Sync Now
+              </button>
+              <button id="leave-room-btn" class="btn btn-danger btn-xs" type="button">
+                Leave
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="chat-panel" aria-label="Live room chat">
+        <div class="chat-header">
+          <h2 class="chat-title">Live Chat</h2>
+          <span id="chat-hint" class="chat-hint">PeerJS DataChannel</span>
+        </div>
+
+        <div id="chat-messages" class="chat-messages" role="log" aria-live="polite">
+          <div id="chat-empty-state" class="chat-empty-state">
+            Create or join a room to watch videos in sync and chat in real time.
+          </div>
+        </div>
+
+        <form id="chat-form" class="chat-composer" novalidate>
+          <label for="chat-input" class="sr-only">Message</label>
+          <input
+            id="chat-input"
+            class="text-input chat-input"
+            type="text"
+            maxlength="500"
+            placeholder="Connect with a peer to chat..."
+            autocomplete="off"
+            disabled
+          />
+          <button id="chat-send-btn" class="btn btn-primary" type="submit" disabled>
+            Send
+          </button>
+        </form>
+      </section>
+    </div>
+
+    <script src="peerjs.min.js"></script>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

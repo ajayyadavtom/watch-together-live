@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "WatchTogether Live",
+  "version": "0.1.0",
+  "description": "Watch YouTube and HTML5 videos in sync with friends over PeerJS DataChannels with live text chat.",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "tabCapture",
+    "offscreen",
+    "storage",
+    "scripting"
+  ],
+  "action": {
+    "default_title": "Open WatchTogether Live"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
