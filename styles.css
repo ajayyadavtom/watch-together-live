@@ -1063,6 +1063,15 @@ body {
   max-width: 92%;
 }
 
+.chat-toast {
+  animation: wt-chat-toast 4.3s ease forwards;
+}
+
+@keyframes wt-chat-toast {
+  0%, 82% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 .chat-share-card {
   align-self: center;
   display: flex;

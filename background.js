@@ -14,6 +14,21 @@ chrome.runtime.onInstalled.addListener(configureSidePanelBehavior);
 chrome.runtime.onStartup.addListener(configureSidePanelBehavior);
 configureSidePanelBehavior();
 
+// Report full-page URL changes to the side panel. YouTube SPA changes are
+// reported directly by content.js through the same URL-change message path.
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!changeInfo || (!changeInfo.url && changeInfo.status !== 'complete')) return;
+  const url = changeInfo.url || (tab && tab.url);
+  if (!url) return;
+  chrome.runtime.sendMessage({
+    type: 'TAB_URL_CHANGED',
+    tabId,
+    url,
+    title: tab && tab.title ? tab.title : '',
+  }).catch(() => {
+    // The side panel may not be open.
+  });
+});
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab || typeof tab.id !== 'number') {
     return;

@@ -717,7 +717,7 @@
       maxX = Math.max(120, window.innerWidth - 48);
     }
 
-    const count = 4 + Math.floor(Math.random() * 3); // 4-6 emojis
+    const count = 3 + Math.floor(Math.random() * 3); // 3-5 emojis
     for (let i = 0; i < count; i += 1) {
       const el = document.createElement('span');
       el.className = 'wt-floating-emoji';

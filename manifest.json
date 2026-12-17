@@ -9,7 +9,8 @@
     "tabCapture",
     "offscreen",
     "storage",
-    "scripting"
+    "scripting",
+    "tabs"
   ],
   "host_permissions": [
     "https://api.sarvam.ai/*",
