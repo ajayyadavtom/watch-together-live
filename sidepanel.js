@@ -1692,7 +1692,7 @@
       return;
     }
 
-    if (data.type === 'SHARE_VIDEO') {
+    if (data.type === 'SHARE_VIDEO' || data.type === 'CHANGE_VIDEO') {
       const url = typeof data.url === 'string' ? data.url.trim() : '';
       if (!isInjectableUrl(url)) {
         return;
@@ -2460,6 +2460,34 @@
   sarvamApiKeyInput.addEventListener('change', () => persistSarvamApiKey(sarvamApiKeyInput.value));
   sarvamApiKeyInput.addEventListener('blur', () => persistSarvamApiKey(sarvamApiKeyInput.value));
 
+  let lastSharedVideoUrl = '';
+
+  async function handleLocalUrlChange(url, title) {
+    if (!isAutoSyncEnabled || getOpenConnections().length === 0 || !isInjectableUrl(url)) {
+      return;
+    }
+    if (url === lastSharedVideoUrl) {
+      return;
+    }
+    const state = await refreshTabVideoStatus();
+    if (!state || !state.hasVideo || !isInjectableUrl(state.url) || state.url !== url) {
+      return;
+    }
+    lastSharedVideoUrl = url;
+    const payload = {
+      type: 'SHARE_VIDEO',
+      url,
+      title: (typeof title === 'string' && title.trim()) || state.title || url,
+      currentTime: Number.isFinite(state.currentTime) ? state.currentTime : 0,
+      paused: Boolean(state.paused),
+      hasVideo: true,
+      senderName: displayName,
+      timestamp: Date.now(),
+    };
+    broadcastToPeers(payload);
+    appendSystemMessage(`Auto-shared "${payload.title}" with room.`);
+  }
+
   window.addEventListener('message', (event) => {
     if (!isEmbeddedInDrawer || event.source !== window.parent) {
       return;
@@ -2478,6 +2506,10 @@
         pendingParentRequests.delete(data.requestId);
         resolver(data.response || { ok: true });
       }
+      return;
+    }
+    if (data.type === 'VIDEO_URL_CHANGED') {
+      handleLocalUrlChange(data.url, data.title);
       return;
     }
     if (data.type === 'VIDEO_EVENT') {
@@ -2514,6 +2546,14 @@
       const caption = { type: 'CAPTION', text: message.text, original: message.original };
       broadcastToPeers(caption);
       sendToActiveTab({ type: 'RENDER_CAPTION', text: caption.text, original: caption.original });
+      return false;
+    }
+
+    if (message.type === 'VIDEO_URL_CHANGED') {
+      if (!isEmbeddedInDrawer && sender && sender.tab && activeTabId !== null && sender.tab.id !== activeTabId) {
+        return false;
+      }
+      handleLocalUrlChange(message.url, message.title);
       return false;
     }
 
