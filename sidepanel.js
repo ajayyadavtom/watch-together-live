@@ -5,6 +5,7 @@
  */
 (() => {
   const STORAGE_KEY_NAME = 'wt_display_name';
+  const STORAGE_KEY_TURN = 'wt_turn_settings';
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
   const CONNECT_TIMEOUT_MS = 15000;
@@ -41,6 +42,17 @@
   const chatForm = document.getElementById('chat-form');
   const chatInput = document.getElementById('chat-input');
   const chatSendBtn = document.getElementById('chat-send-btn');
+  const grantMediaBtn = document.getElementById('grant-media-btn');
+  const startCallBtn = document.getElementById('start-call-btn');
+  const muteMicBtn = document.getElementById('mute-mic-btn');
+  const cameraToggleBtn = document.getElementById('camera-toggle-btn');
+  const callStatusEl = document.getElementById('call-status');
+  const localVideoEl = document.getElementById('local-video');
+  const remoteVideoEl = document.getElementById('remote-video');
+  const turnUrlInput = document.getElementById('turn-url-input');
+  const turnUsernameInput = document.getElementById('turn-username-input');
+  const turnCredentialInput = document.getElementById('turn-credential-input');
+  const saveTurnBtn = document.getElementById('save-turn-btn');
 
   // Runtime State
   let peer = null;
@@ -53,9 +65,26 @@
   let copyResetTimer = null;
   let pendingGuestConn = null;
   let roomPeerNames = [];
+  let localMediaStream = null;
+  let callReady = false;
+  let micEnabled = true;
+  let cameraEnabled = true;
+  const calls = new Map();
+  const pendingCalls = new Map();
 
   /** @type {Map<string, { conn: any, name: string, announced: boolean }>} */
   const connections = new Map();
+
+  function getPeerOptions() {
+    const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    const turn = savedTurnSettings || {};
+    if (turn.url && turn.username && turn.credential) {
+      iceServers.push({ urls: turn.url, username: turn.username, credential: turn.credential });
+    }
+    return { debug: 1, config: { iceServers } };
+  }
+
+  let savedTurnSettings = null;
 
   function generateDefaultName() {
     const suffix = Math.floor(100 + Math.random() * 900);
@@ -147,6 +176,7 @@
       }
     }
     updateChatComposerState();
+    updateCallControls();
   }
 
   function updateChatComposerState() {
@@ -165,6 +195,7 @@
     roomLobbyEl.classList.remove('hidden');
     setLobbyBusy(false);
     updateChatComposerState();
+    updateCallControls();
   }
 
   function showActiveRoomView() {
@@ -225,9 +256,144 @@
     }
   }
 
+  function updateCallControls() {
+    const connected = getOpenConnections().length > 0;
+    startCallBtn.disabled = !connected;
+    startCallBtn.textContent = callReady ? 'Stop Call' : 'Start Call';
+    startCallBtn.classList.toggle('btn-danger', callReady);
+    muteMicBtn.disabled = !localMediaStream;
+    cameraToggleBtn.disabled = !localMediaStream;
+    muteMicBtn.textContent = micEnabled ? 'Mute Mic' : 'Unmute Mic';
+    cameraToggleBtn.textContent = cameraEnabled ? 'Camera Off' : 'Camera On';
+    if (!connected) callStatusEl.textContent = 'Join a room to call';
+    else if (callReady) callStatusEl.textContent = calls.size ? 'Call connected' : 'Waiting for peer call';
+    else if (calls.size) callStatusEl.textContent = 'Incoming call · start to answer';
+    else callStatusEl.textContent = 'Not in a call';
+  }
+
+  async function startCall() {
+    if (!peer || getOpenConnections().length === 0) {
+      showAlert('Join a room and connect with a peer before starting a call.', 'info');
+      return;
+    }
+    try {
+      if (!localMediaStream) {
+        localMediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+        localVideoEl.srcObject = localMediaStream;
+        micEnabled = true;
+        cameraEnabled = true;
+      }
+      callReady = true;
+      for (const track of localMediaStream.getAudioTracks()) track.enabled = micEnabled;
+      for (const track of localMediaStream.getVideoTracks()) track.enabled = cameraEnabled;
+      for (const entry of connections.values()) {
+        if (entry.conn.open) entry.conn.send({ type: 'CALL_READY' });
+      }
+      for (const [peerId, incoming] of pendingCalls) answerCall(peerId, incoming);
+      for (const peerId of connections.keys()) maybeStartPeerCall(peerId);
+      updateCallControls();
+    } catch (error) {
+      showAlert(`Microphone/camera access failed. Grant permission in the permissions tab and try again. ${error && error.message ? error.message : ''}`.trim());
+      callReady = false;
+      updateCallControls();
+    }
+  }
+
+  function maybeStartPeerCall(peerId) {
+    if (!callReady || !localMediaStream || !peer || !peer.id || !connections.has(peerId)) return;
+    const entry = connections.get(peerId);
+    if (!entry.callReady || peer.id.localeCompare(peerId) >= 0 || calls.has(peerId)) return;
+    try {
+      const call = peer.call(peerId, localMediaStream);
+      if (call) attachCall(peerId, call, false);
+    } catch (error) {
+      console.warn('[WatchTogether] Could not start media call:', error);
+      showAlert('Could not start the peer media call. Check camera and network settings.');
+    }
+  }
+
+  function attachCall(peerId, call, incoming) {
+    const previous = calls.get(peerId);
+    if (previous && previous !== call) {
+      try { previous.close(); } catch (_err) { /* Ignore replaced calls. */ }
+    }
+    calls.set(peerId, call);
+    call.on('stream', (stream) => {
+      remoteVideoEl.srcObject = stream;
+      remoteVideoEl.play().catch(() => {});
+      callStatusEl.textContent = 'Call connected';
+    });
+    call.on('close', () => {
+      if (calls.get(peerId) === call) calls.delete(peerId);
+      if (remoteVideoEl.srcObject) remoteVideoEl.srcObject = null;
+      updateCallControls();
+    });
+    call.on('error', (error) => {
+      console.warn('[WatchTogether] Media call error:', error);
+      if (calls.get(peerId) === call) calls.delete(peerId);
+      updateCallControls();
+    });
+    if (incoming) {
+      if (callReady && localMediaStream) answerCall(peerId, call);
+      else {
+        pendingCalls.set(peerId, call);
+        updateCallControls();
+      }
+    }
+  }
+
+  function answerCall(peerId, call) {
+    if (!callReady || !localMediaStream) return;
+    pendingCalls.delete(peerId);
+    try {
+      call.answer(localMediaStream);
+      attachCall(peerId, call, false);
+    } catch (error) {
+      console.warn('[WatchTogether] Could not answer media call:', error);
+      showAlert('Could not answer the peer media call.');
+    }
+  }
+
+  function handleIncomingCall(call) {
+    const existing = calls.get(call.peer);
+    // Both peers use their PeerJS IDs to select one caller and avoid glare.
+    if (peer && peer.id && peer.id.localeCompare(call.peer) > 0 && existing) {
+      call.close();
+      return;
+    }
+    attachCall(call.peer, call, true);
+  }
+
+  function clearCallMedia() {
+    for (const call of calls.values()) {
+      try { call.close(); } catch (_err) { /* Ignore call cleanup errors. */ }
+    }
+    for (const call of pendingCalls.values()) {
+      try { call.close(); } catch (_err) { /* Ignore call cleanup errors. */ }
+    }
+    calls.clear();
+    pendingCalls.clear();
+    if (localMediaStream) {
+      for (const track of localMediaStream.getTracks()) track.stop();
+      localMediaStream = null;
+    }
+    localVideoEl.srcObject = null;
+    remoteVideoEl.srcObject = null;
+    callReady = false;
+    updateCallControls();
+  }
+
+  function stopCall(notifyPeers = true) {
+    if (notifyPeers && callReady) broadcastToPeers({ type: 'CALL_STOP' });
+    for (const entry of connections.values()) entry.callReady = false;
+    clearCallMedia();
+  }
+
   function cleanupPeer() {
     isCleaningUp = true;
     clearConnectTimeout();
+    if (callReady) broadcastToPeers({ type: 'CALL_STOP' });
+    clearCallMedia();
 
     if (pendingGuestConn) {
       try {
@@ -389,6 +555,20 @@
 
     const entry = connections.get(sourceConn.peer);
 
+    if (data.type === 'CALL_READY') {
+      if (entry) {
+        entry.callReady = true;
+        maybeStartPeerCall(sourceConn.peer);
+      }
+      return;
+    }
+
+    if (data.type === 'CALL_STOP') {
+      if (entry) entry.callReady = false;
+      stopCall(false);
+      return;
+    }
+
     if (data.type === 'HELLO') {
       const peerName = sanitizeName(data.name) || 'Guest';
       if (entry) {
@@ -497,9 +677,11 @@
         conn,
         name: initialName,
         announced: false,
+        callReady: false,
       });
 
       updatePeerCountUI();
+      updateCallControls();
 
       const videoState = await refreshTabVideoStatus();
       if (conn.open) {
@@ -509,6 +691,7 @@
           peers: getHostPeerNamesList(),
           videoState: videoState && videoState.hasVideo ? videoState : null,
         });
+        if (callReady) conn.send({ type: 'CALL_READY' });
       }
     });
 
@@ -519,6 +702,10 @@
     conn.on('close', () => {
       const existing = connections.get(conn.peer);
       connections.delete(conn.peer);
+      const call = calls.get(conn.peer) || pendingCalls.get(conn.peer);
+      if (call) { try { call.close(); } catch (_err) { /* Ignore closed peer calls. */ } }
+      calls.delete(conn.peer);
+      pendingCalls.delete(conn.peer);
       if (!isCleaningUp && existing) {
         const departedName = existing.name || 'Guest';
         appendSystemMessage(`${departedName} left the room.`);
@@ -527,6 +714,7 @@
           broadcastToPeers({ type: 'SYSTEM', text: `${departedName} left the room.` });
         }
         updatePeerCountUI();
+        updateCallControls();
       }
     });
 
@@ -549,7 +737,7 @@
     setStatusBadge('connecting', 'Creating room...');
 
     const candidateRoomId = generateRoomId();
-    const hostPeer = new window.Peer(candidateRoomId, { debug: 1 });
+    const hostPeer = new window.Peer(candidateRoomId, getPeerOptions());
     peer = hostPeer;
 
     let opened = false;
@@ -585,6 +773,8 @@
       }
       attachHostConnection(conn);
     });
+
+    hostPeer.on('call', handleIncomingCall);
 
     hostPeer.on('disconnected', () => {
       if (peer !== hostPeer || isCleaningUp || hostPeer.destroyed) {
@@ -639,7 +829,7 @@
     setLobbyBusy(true);
     setStatusBadge('connecting', 'Connecting...');
 
-    const guestPeer = new window.Peer({ debug: 1 });
+    const guestPeer = new window.Peer(getPeerOptions());
     peer = guestPeer;
     role = 'guest';
     currentRoomId = targetRoomId;
@@ -675,7 +865,9 @@
           conn,
           name: 'Host',
           announced: true,
+          callReady: false,
         });
+        updateCallControls();
 
         setLobbyBusy(false);
         showActiveRoomView();
@@ -685,6 +877,7 @@
           type: 'HELLO',
           name: displayName,
         });
+        if (callReady) conn.send({ type: 'CALL_READY' });
 
         refreshTabVideoStatus();
       });
@@ -716,6 +909,8 @@
         console.warn('[WatchTogether] Guest DataChannel error:', err);
       });
     });
+
+    guestPeer.on('call', handleIncomingCall);
 
     guestPeer.on('error', (err) => {
       if (peer !== guestPeer || isCleaningUp) {
@@ -835,11 +1030,15 @@
 
   async function loadSavedProfile() {
     try {
-      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME]);
+      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME, STORAGE_KEY_TURN]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
         displayName = savedName;
       }
+      savedTurnSettings = stored[STORAGE_KEY_TURN] || null;
+      turnUrlInput.value = savedTurnSettings && savedTurnSettings.url || '';
+      turnUsernameInput.value = savedTurnSettings && savedTurnSettings.username || '';
+      turnCredentialInput.value = savedTurnSettings && savedTurnSettings.credential || '';
     } catch (_err) {
       // Fallback to generated default name.
     }
@@ -853,8 +1052,59 @@
     chrome.storage.local.set({ [STORAGE_KEY_NAME]: clean }).catch(() => {});
   }
 
+  async function saveTurnSettings() {
+    const url = turnUrlInput.value.trim();
+    const username = turnUsernameInput.value.trim();
+    const credential = turnCredentialInput.value;
+    if ((url || username || credential) && !(url && username && credential)) {
+      showAlert('Enter the TURN URL, username, and credential, or clear all three fields.');
+      return;
+    }
+    if (url && !/^turns?:/i.test(url)) {
+      showAlert('TURN URL must start with turn: or turns:.');
+      return;
+    }
+    savedTurnSettings = url ? { url, username, credential } : null;
+    try {
+      if (savedTurnSettings) await chrome.storage.local.set({ [STORAGE_KEY_TURN]: savedTurnSettings });
+      else await chrome.storage.local.remove(STORAGE_KEY_TURN);
+      showAlert('TURN settings saved. Rejoin the room to apply them.', 'info');
+    } catch (_err) {
+      showAlert('Could not save TURN settings in extension storage.');
+    }
+  }
+
   // Event Listeners
   createRoomBtn.addEventListener('click', () => createRoom(0));
+
+  grantMediaBtn.addEventListener('click', () => {
+    try {
+      chrome.tabs.create({ url: chrome.runtime.getURL('permissions.html') });
+    } catch (_err) {
+      showAlert('Could not open the media permissions page.');
+    }
+  });
+
+  startCallBtn.addEventListener('click', () => {
+    if (callReady) stopCall(true);
+    else startCall();
+  });
+
+  muteMicBtn.addEventListener('click', () => {
+    if (!localMediaStream) return;
+    micEnabled = !micEnabled;
+    for (const track of localMediaStream.getAudioTracks()) track.enabled = micEnabled;
+    updateCallControls();
+  });
+
+  cameraToggleBtn.addEventListener('click', () => {
+    if (!localMediaStream) return;
+    cameraEnabled = !cameraEnabled;
+    for (const track of localMediaStream.getVideoTracks()) track.enabled = cameraEnabled;
+    updateCallControls();
+  });
+
+  saveTurnBtn.addEventListener('click', saveTurnSettings);
 
   joinRoomForm.addEventListener('submit', (event) => {
     event.preventDefault();

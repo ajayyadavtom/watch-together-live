@@ -123,6 +123,41 @@
         </div>
       </section>
 
+      <section class="call-card" aria-label="Voice and video call">
+        <div class="section-heading">
+          <h2>Voice &amp; Video</h2>
+          <span id="call-status" class="chat-hint">Not in a call</span>
+        </div>
+        <div class="call-controls">
+          <button id="grant-media-btn" class="btn btn-ghost btn-xs" type="button">Grant Mic/Cam</button>
+          <button id="start-call-btn" class="btn btn-primary btn-xs" type="button" disabled>Start Call</button>
+          <button id="mute-mic-btn" class="btn btn-ghost btn-xs" type="button" disabled>Mute Mic</button>
+          <button id="camera-toggle-btn" class="btn btn-ghost btn-xs" type="button" disabled>Camera Off</button>
+        </div>
+        <div class="video-previews">
+          <figure class="video-preview">
+            <video id="local-video" autoplay playsinline muted></video>
+            <figcaption>You</figcaption>
+          </figure>
+          <figure class="video-preview">
+            <video id="remote-video" autoplay playsinline></video>
+            <figcaption>Peer</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <details class="settings-card">
+        <summary>Settings · Optional Metered TURN</summary>
+        <p class="settings-help">Paste your Metered TURN server URL, username, and credential. Google STUN is used automatically.</p>
+        <label class="setting-label" for="turn-url-input">TURN URL</label>
+        <input id="turn-url-input" class="text-input" type="text" placeholder="turn:example.metered.ca:80" autocomplete="off" />
+        <label class="setting-label" for="turn-username-input">Username</label>
+        <input id="turn-username-input" class="text-input" type="text" placeholder="TURN username" autocomplete="off" />
+        <label class="setting-label" for="turn-credential-input">Credential</label>
+        <input id="turn-credential-input" class="text-input" type="password" placeholder="TURN credential" autocomplete="new-password" />
+        <button id="save-turn-btn" class="btn btn-secondary btn-xs" type="button">Save TURN Settings</button>
+      </details>
+
       <section class="chat-panel" aria-label="Live room chat">
         <div class="chat-header">
           <h2 class="chat-title">Live Chat</h2>
