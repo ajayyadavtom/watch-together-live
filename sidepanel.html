@@ -50,6 +50,14 @@
         </button>
       </section>
 
+      <section class="video-sharing-controls" aria-label="Video sharing controls">
+        <label class="toggle-control" for="auto-sync-video-toggle">
+          <input id="auto-sync-video-toggle" type="checkbox" checked />
+          <span>Auto-Sync Video</span>
+        </label>
+        <button id="share-video-btn" class="btn btn-secondary btn-xs" type="button">Share This Video</button>
+      </section>
+
       <section id="alert-banner" class="alert-banner hidden" role="alert">
         <span id="alert-banner-text"></span>
         <button id="alert-dismiss-btn" class="icon-btn" type="button" aria-label="Dismiss alert">
@@ -157,6 +165,20 @@
         <input id="turn-credential-input" class="text-input" type="password" placeholder="TURN credential" autocomplete="new-password" />
         <button id="save-turn-btn" class="btn btn-secondary btn-xs" type="button">Save TURN Settings</button>
       </details>
+
+      <section class="quick-reactions" aria-label="Quick reactions">
+        <span class="quick-reactions-label">Reactions</span>
+        <div id="reaction-buttons" class="reaction-buttons">
+          <button class="reaction-btn" type="button" data-emoji="❤️" aria-label="Send heart reaction">❤️</button>
+          <button class="reaction-btn" type="button" data-emoji="😂" aria-label="Send laughing reaction">😂</button>
+          <button class="reaction-btn" type="button" data-emoji="😭" aria-label="Send crying reaction">😭</button>
+          <button class="reaction-btn" type="button" data-emoji="🔥" aria-label="Send fire reaction">🔥</button>
+          <button class="reaction-btn" type="button" data-emoji="😱" aria-label="Send shocked reaction">😱</button>
+          <button class="reaction-btn" type="button" data-emoji="🥰" aria-label="Send love reaction">🥰</button>
+          <button class="reaction-btn" type="button" data-emoji="👏" aria-label="Send applause reaction">👏</button>
+          <button class="reaction-btn" type="button" data-emoji="🍿" aria-label="Send popcorn reaction">🍿</button>
+        </div>
+      </section>
 
       <section class="chat-panel" aria-label="Live room chat">
         <div class="chat-header">

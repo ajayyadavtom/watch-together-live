@@ -192,6 +192,30 @@ body {
   gap: 8px;
 }
 
+.video-sharing-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.toggle-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.toggle-control input {
+  accent-color: var(--accent);
+}
+
 .name-field {
   flex: 1;
   min-width: 0;
@@ -387,6 +411,49 @@ body {
 
 .settings-card .btn {
   margin-top: 8px;
+}
+
+.quick-reactions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.quick-reactions-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.reaction-buttons {
+  display: flex;
+  flex: 1;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.reaction-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 16px;
+  cursor: pointer;
+  transition: background .15s ease, transform .15s ease;
+}
+
+.reaction-btn:hover {
+  background: var(--bg-elevated);
+  transform: translateY(-1px) scale(1.08);
 }
 
 /* Dedicated extension-origin media permission page */
@@ -692,6 +759,15 @@ body {
   font-size: 11px;
   text-align: center;
   max-width: 92%;
+}
+
+.chat-toast {
+  animation: wt-chat-toast 4.3s ease forwards;
+}
+
+@keyframes wt-chat-toast {
+  0%, 82% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .chat-bubble-row {

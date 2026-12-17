@@ -12,6 +12,8 @@
   const REMOTE_LOCK_MS = 350;
   const CAPTION_BOX_ID = 'wt-live-captions';
   const CAPTION_STYLE_ID = 'wt-live-captions-style';
+  const REACTION_OVERLAY_ID = 'wt-reaction-overlay';
+  const REACTION_STYLE_ID = 'wt-reaction-style';
 
   let activeVideo = null;
   let isRemoteAction = false;
@@ -19,6 +21,7 @@
   let scanTimer = null;
   let repositionRaf = null;
   let captionMode = 'container'; // 'container' | 'viewport'
+  let reactionOverlay = null;
 
   const boundHandlers = {
     play: null,
@@ -47,6 +50,93 @@
       }
     } catch (_err) {
       // Ignore invalidated extension context after reload.
+    }
+  }
+
+  function reportVideoUrlChange() {
+    safeSendMessage({
+      type: 'VIDEO_URL_CHANGED',
+      url: window.location.href,
+      title: document.title || window.location.hostname,
+    });
+  }
+
+  function ensureReactionStyles() {
+    if (document.getElementById(REACTION_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = REACTION_STYLE_ID;
+    style.textContent = `
+      #${REACTION_OVERLAY_ID} {
+        position: absolute;
+        inset: 0;
+        z-index: 2147483647;
+        overflow: hidden;
+        pointer-events: none;
+        contain: layout style;
+      }
+      #${REACTION_OVERLAY_ID} .wt-floating-reaction {
+        position: absolute;
+        right: var(--wt-right);
+        bottom: var(--wt-bottom);
+        font-size: var(--wt-size);
+        line-height: 1;
+        opacity: 0;
+        filter: drop-shadow(0 2px 5px rgba(0, 0, 0, .5));
+        animation: wt-reaction-float 2.2s cubic-bezier(.2, .65, .35, 1) forwards;
+        animation-delay: var(--wt-delay);
+        will-change: transform, opacity;
+      }
+      @keyframes wt-reaction-float {
+        0% { opacity: 0; transform: translate3d(0, 24px, 0) scale(.22) rotate(-8deg); }
+        12% { opacity: 1; transform: translate3d(0, 0, 0) scale(1.28) rotate(5deg); }
+        22% { opacity: 1; transform: translate3d(0, -9px, 0) scale(1) rotate(0); }
+        100% { opacity: 0; transform: translate3d(var(--wt-drift), -190px, 0) scale(.82) rotate(8deg); }
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function positionReactionOverlay() {
+    const fullscreen = document.fullscreenElement;
+    const target = fullscreen || (activeVideo && activeVideo.parentElement) || document.body;
+    if (!target) return null;
+    ensureReactionStyles();
+    if (!reactionOverlay) {
+      reactionOverlay = document.createElement('div');
+      reactionOverlay.id = REACTION_OVERLAY_ID;
+      reactionOverlay.setAttribute('aria-hidden', 'true');
+    }
+    if (reactionOverlay.parentElement !== target) target.appendChild(reactionOverlay);
+    if (target === document.body) {
+      reactionOverlay.style.position = 'fixed';
+      reactionOverlay.style.inset = '0';
+    } else {
+      const computed = window.getComputedStyle(target);
+      if (computed.position === 'static') target.style.position = 'relative';
+      reactionOverlay.style.position = 'absolute';
+      reactionOverlay.style.inset = '0';
+    }
+    return reactionOverlay;
+  }
+
+  function showEmojiReaction(emoji) {
+    const allowed = ['❤️', '😂', '😭', '🔥', '😱', '🥰', '👏', '🍿'];
+    if (!allowed.includes(emoji)) return;
+    const overlay = positionReactionOverlay();
+    if (!overlay) return;
+    const burstSize = 3 + Math.floor(Math.random() * 3);
+    for (let index = 0; index < burstSize; index += 1) {
+      const particle = document.createElement('span');
+      particle.className = 'wt-floating-reaction';
+      particle.textContent = emoji;
+      particle.style.setProperty('--wt-right', `${3 + Math.random() * 22}%`);
+      particle.style.setProperty('--wt-bottom', `${4 + Math.random() * 13}%`);
+      particle.style.setProperty('--wt-size', `${25 + Math.random() * 19}px`);
+      particle.style.setProperty('--wt-drift', `${-42 + Math.random() * 84}px`);
+      particle.style.setProperty('--wt-delay', `${Math.random() * 180}ms`);
+      overlay.appendChild(particle);
+      particle.addEventListener('animationend', () => particle.remove(), { once: true });
+      setTimeout(() => particle.remove(), 2500);
     }
   }
 
@@ -511,6 +601,12 @@
       return false;
     }
 
+    if (message.type === 'SHOW_EMOJI_REACTION') {
+      showEmojiReaction(message.emoji);
+      sendResponse({ ok: true });
+      return false;
+    }
+
     return false;
   });
 
@@ -529,9 +625,18 @@
     });
   }
 
-  window.addEventListener('yt-navigate-finish', scheduleVideoScan);
-  window.addEventListener('popstate', scheduleVideoScan);
-  window.addEventListener('hashchange', scheduleVideoScan);
+  window.addEventListener('yt-navigate-finish', () => {
+    scheduleVideoScan();
+    setTimeout(reportVideoUrlChange, 0);
+  });
+  window.addEventListener('popstate', () => {
+    scheduleVideoScan();
+    setTimeout(reportVideoUrlChange, 0);
+  });
+  window.addEventListener('hashchange', () => {
+    scheduleVideoScan();
+    setTimeout(reportVideoUrlChange, 0);
+  });
   window.addEventListener('resize', scheduleViewportReposition, { passive: true });
   window.addEventListener('scroll', scheduleViewportReposition, { passive: true });
   document.addEventListener('fullscreenchange', () => {
@@ -539,5 +644,6 @@
       ensureCaptionBox(activeVideo);
       scheduleViewportReposition();
     }
+    if (reactionOverlay) positionReactionOverlay();
   });
 })();

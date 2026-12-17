@@ -6,6 +6,7 @@
 (() => {
   const STORAGE_KEY_NAME = 'wt_display_name';
   const STORAGE_KEY_TURN = 'wt_turn_settings';
+  const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync_video';
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
   const CONNECT_TIMEOUT_MS = 15000;
@@ -53,6 +54,9 @@
   const turnUsernameInput = document.getElementById('turn-username-input');
   const turnCredentialInput = document.getElementById('turn-credential-input');
   const saveTurnBtn = document.getElementById('save-turn-btn');
+  const autoSyncVideoToggle = document.getElementById('auto-sync-video-toggle');
+  const shareVideoBtn = document.getElementById('share-video-btn');
+  const reactionButtonsEl = document.getElementById('reaction-buttons');
 
   // Runtime State
   let peer = null;
@@ -65,12 +69,17 @@
   let copyResetTimer = null;
   let pendingGuestConn = null;
   let roomPeerNames = [];
+  let autoSyncVideo = true;
+  let isRemoteNavigating = false;
+  let remoteNavigationTimer = null;
+  let lastSharedVideoUrl = '';
   let localMediaStream = null;
   let callReady = false;
   let micEnabled = true;
   let cameraEnabled = true;
   const calls = new Map();
   const pendingCalls = new Map();
+  const ALLOWED_REACTIONS = new Set(['❤️', '😂', '😭', '🔥', '😱', '🥰', '👏', '🍿']);
 
   /** @type {Map<string, { conn: any, name: string, announced: boolean }>} */
   const connections = new Map();
@@ -216,6 +225,16 @@
     item.textContent = text;
     chatMessagesEl.appendChild(item);
     chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  function appendVideoSwitchToast(title) {
+    if (chatEmptyStateEl) chatEmptyStateEl.classList.add('hidden');
+    const item = document.createElement('div');
+    item.className = 'chat-system chat-toast';
+    item.textContent = `Switched video to: ${String(title || '').slice(0, 160)}`;
+    chatMessagesEl.appendChild(item);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    setTimeout(() => item.remove(), 4300);
   }
 
   function appendChatMessage({ author, text, timestamp, isSelf }) {
@@ -501,6 +520,103 @@
     }
   }
 
+  function publishVideoChange(url, title, force = false) {
+    if (!isInjectableUrl(url) || isRemoteNavigating || (!force && !autoSyncVideo)) return false;
+    if (getOpenConnections().length === 0) {
+      if (force) showAlert('Connect with a peer before sharing this video.', 'info');
+      return false;
+    }
+    if (!force && url === lastSharedVideoUrl) return false;
+    lastSharedVideoUrl = url;
+    broadcastToPeers({
+      type: 'CHANGE_VIDEO',
+      url,
+      title: (typeof title === 'string' && title.trim()) || url,
+    });
+    return true;
+  }
+
+  async function shareActiveVideo() {
+    const tab = await getCurrentActiveTab();
+    if (!tab || !isInjectableUrl(tab.url)) {
+      showAlert('Open a video page before sharing it.', 'info');
+      return;
+    }
+    activeTabId = tab.id;
+    const videoState = await getVideoStateForTab(tab.id);
+    if (!videoState || !videoState.hasVideo) {
+      showAlert('No video player was found on the active tab.', 'info');
+      return;
+    }
+    publishVideoChange(tab.url, tab.title, true);
+  }
+
+  async function navigateToSharedVideo(url, title) {
+    if (!isInjectableUrl(url)) return;
+    const tab = await getCurrentActiveTab();
+    if (!tab || typeof tab.id !== 'number') return;
+    activeTabId = tab.id;
+    isRemoteNavigating = true;
+    lastSharedVideoUrl = url;
+    if (remoteNavigationTimer) clearTimeout(remoteNavigationTimer);
+    remoteNavigationTimer = setTimeout(() => {
+      isRemoteNavigating = false;
+      remoteNavigationTimer = null;
+    }, 3000);
+    try {
+      await chrome.tabs.update(tab.id, { url });
+      const cleanTitle = (typeof title === 'string' && title.trim()) || url;
+      appendVideoSwitchToast(cleanTitle);
+    } catch (error) {
+      showAlert(`Could not open the shared video: ${error && error.message ? error.message : 'tab update failed'}`);
+    }
+  }
+
+  function triggerEmojiReaction(emoji, sendToPeers = true) {
+    if (!ALLOWED_REACTIONS.has(emoji)) return;
+    sendToActiveTab({ type: 'SHOW_EMOJI_REACTION', emoji });
+    if (sendToPeers) {
+      if (getOpenConnections().length === 0) {
+        showAlert('Connect with a peer to send reactions.', 'info');
+      } else {
+        broadcastToPeers({ type: 'EMOJI_REACTION', emoji });
+      }
+    }
+  }
+
+  async function getVideoStateForTab(tabId) {
+    try {
+      return await chrome.tabs.sendMessage(tabId, { type: 'GET_VIDEO_STATE' });
+    } catch (_err) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab || !isInjectableUrl(tab.url)) return null;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+        return await chrome.tabs.sendMessage(tabId, { type: 'GET_VIDEO_STATE' });
+      } catch (_injectErr) {
+        return null;
+      }
+    }
+  }
+
+  async function handleTabUrlChange(tabId, url, title) {
+    if (tabId !== activeTabId || !isInjectableUrl(url)) return;
+    if (!autoSyncVideo || isRemoteNavigating) return;
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (tabId !== activeTabId || isRemoteNavigating) return;
+    let finalTitle = title;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.url && tab.url !== url) return;
+      if (tab.title) finalTitle = tab.title;
+    } catch (_err) {
+      // Use the title delivered with the event if the tab has already closed.
+    }
+    const videoState = await getVideoStateForTab(tabId);
+    if (!videoState || !videoState.hasVideo || tabId !== activeTabId || isRemoteNavigating) return;
+    publishVideoChange(url, finalTitle);
+  }
+
   function updateTabPillUI(stateResponse) {
     refreshTabBtn.classList.remove('tab-pill-ready', 'tab-pill-none');
     if (stateResponse && stateResponse.ok && stateResponse.hasVideo) {
@@ -619,6 +735,20 @@
       if (typeof data.text === 'string' && data.text.trim()) {
         appendSystemMessage(data.text.trim());
       }
+      return;
+    }
+
+    if (data.type === 'CHANGE_VIDEO') {
+      if (!isInjectableUrl(data.url)) return;
+      if (role === 'host') broadcastToPeers(data, sourceConn.peer);
+      navigateToSharedVideo(data.url, data.title);
+      return;
+    }
+
+    if (data.type === 'EMOJI_REACTION') {
+      if (!ALLOWED_REACTIONS.has(data.emoji)) return;
+      if (role === 'host') broadcastToPeers(data, sourceConn.peer);
+      triggerEmojiReaction(data.emoji, false);
       return;
     }
 
@@ -1030,7 +1160,7 @@
 
   async function loadSavedProfile() {
     try {
-      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME, STORAGE_KEY_TURN]);
+      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME, STORAGE_KEY_TURN, STORAGE_KEY_AUTO_SYNC]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
         displayName = savedName;
@@ -1039,10 +1169,12 @@
       turnUrlInput.value = savedTurnSettings && savedTurnSettings.url || '';
       turnUsernameInput.value = savedTurnSettings && savedTurnSettings.username || '';
       turnCredentialInput.value = savedTurnSettings && savedTurnSettings.credential || '';
+      autoSyncVideo = stored[STORAGE_KEY_AUTO_SYNC] !== false;
     } catch (_err) {
       // Fallback to generated default name.
     }
     displayNameInput.value = displayName;
+    autoSyncVideoToggle.checked = autoSyncVideo;
   }
 
   function persistDisplayName(value) {
@@ -1106,6 +1238,19 @@
 
   saveTurnBtn.addEventListener('click', saveTurnSettings);
 
+  shareVideoBtn.addEventListener('click', shareActiveVideo);
+
+  autoSyncVideoToggle.addEventListener('change', () => {
+    autoSyncVideo = autoSyncVideoToggle.checked;
+    chrome.storage.local.set({ [STORAGE_KEY_AUTO_SYNC]: autoSyncVideo }).catch(() => {});
+    if (autoSyncVideo) shareActiveVideo();
+  });
+
+  reactionButtonsEl.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-emoji]');
+    if (button) triggerEmojiReaction(button.dataset.emoji);
+  });
+
   joinRoomForm.addEventListener('submit', (event) => {
     event.preventDefault();
     joinRoom(roomIdInput.value);
@@ -1130,11 +1275,27 @@
     persistDisplayName(displayNameInput.value);
   });
 
-  // Listen for local video play/pause/seek events from active tab's content.js.
+  // Listen for local page URL and playback events from content.js, and for URL
+  // changes observed by the service worker.
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (!message || message.type !== 'VIDEO_EVENT') {
+    if (!message || typeof message.type !== 'string') {
       return false;
     }
+
+    if (message.type === 'TAB_URL_CHANGED') {
+      handleTabUrlChange(message.tabId, message.url, message.title);
+      return false;
+    }
+
+    if (message.type === 'VIDEO_URL_CHANGED') {
+      if (sender && sender.tab && sender.tab.active === false) return false;
+      if (sender && sender.tab && activeTabId !== null && sender.tab.id !== activeTabId) return false;
+      if (sender && sender.tab) activeTabId = sender.tab.id;
+      handleTabUrlChange(sender && sender.tab ? sender.tab.id : activeTabId, message.url, message.title);
+      return false;
+    }
+
+    if (message.type !== 'VIDEO_EVENT') return false;
 
     if (sender && sender.tab) {
       if (sender.tab.active === false) {
@@ -1174,6 +1335,11 @@
     if (activeInfo && typeof activeInfo.tabId === 'number') {
       activeTabId = activeInfo.tabId;
       refreshTabVideoStatus();
+      if (autoSyncVideo && !isRemoteNavigating) {
+        chrome.tabs.get(activeInfo.tabId).then((tab) => {
+          handleTabUrlChange(tab.id, tab.url, tab.title);
+        }).catch(() => {});
+      }
     }
   });
 
