@@ -924,7 +924,7 @@
         },
       });
       if (!res || !res.ok) {
-        showAlert('Failed to start translation service. Check console for details.');
+        showAlert(res && res.error ? res.error : 'Failed to start translation service. Check console for details.');
         translateToggle.checked = false;
         isTranslating = false;
       }
@@ -961,7 +961,15 @@
 
   // Listen for local video play/pause/seek events from active tab's content.js.
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (!message || (message.type !== 'VIDEO_EVENT' && message.type !== 'TRANSLATION_CAPTION')) {
+    if (!message || !['VIDEO_EVENT', 'TRANSLATION_CAPTION', 'TRANSLATION_ERROR'].includes(message.type)) {
+      return false;
+    }
+
+    if (message.type === 'TRANSLATION_ERROR') {
+      showAlert(message.error || 'Live translation failed.');
+      translateToggle.checked = false;
+      isTranslating = false;
+      chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' }).catch(() => {});
       return false;
     }
 

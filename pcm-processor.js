@@ -1,74 +1,61 @@
-/**
- * WatchTogether Live — PCM Worklet Processor
- * Downsamples incoming PCM to 16 kHz mono linear16 and emits base64 chunks.
- * The offscreen.js bridges these chunks to the Sarvam STT WebSocket as base64.
- */
+/** Downmixes tab audio to mono PCM16 at 16 kHz and passes original audio through. */
 class PCMProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.sampleRate = 16000;
-    this.channelCount = 1;
-    this.inputBuffer = null;
-    this.outputBuffer = null;
-    this.frameCount = 0;
+    this.targetRate = 16000;
+    this.ratio = sampleRate / this.targetRate;
+    this.sourceFrames = 0;
+    this.bucketSum = 0;
+    this.bucketCount = 0;
+    this.pcmChunk = [];
+    this.chunkSamples = 1600; // 100 ms at 16 kHz; below Sarvam's frame limit.
   }
 
-  static get parameterDescriptors() {
-    return [];
+  emitChunk() {
+    if (!this.pcmChunk.length) return;
+    const pcm = new Int16Array(this.pcmChunk);
+    const bytes = new Uint8Array(pcm.buffer);
+    let binary = '';
+    const step = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + step, bytes.length)));
+    }
+    this.port.postMessage({ type: 'PCM_CHUNK', data: btoa(binary) });
+    this.pcmChunk = [];
   }
 
-  process(inputs, outputs, parameters) {
+  process(inputs, outputs) {
     const input = inputs[0];
     const output = outputs[0];
-    const sampleRate = this.sampleRate;
-    const frameCount = input[0].length;
+    if (!input?.length || !input[0]?.length) return true;
 
-    if (!this.inputBuffer) {
-      this.inputBuffer = new Float32Array(frameCount);
-    }
-    this.inputBuffer.set(input[0]);
-
-    // Simple downsampling: average blocks to target sample rate.
-    // For real production use an anti-alias filter + decimation; here we use a basic ratio.
-    const ratio = (navigator.sampleRate || 48000) / sampleRate;
-    const outLen = Math.floor(frameCount / ratio);
-    if (!this.outputBuffer || this.outputBuffer.length < outLen) {
-      this.outputBuffer = new Float32Array(outLen);
+    const frames = input[0].length;
+    // Pass every input channel to the output so capturing audio does not mute playback.
+    for (let channel = 0; channel < output.length; channel += 1) {
+      const sourceChannel = input[Math.min(channel, input.length - 1)];
+      if (sourceChannel) output[channel].set(sourceChannel);
+      else output[channel].fill(0);
     }
 
-    let outIdx = 0;
-    const blockSize = Math.ceil(ratio);
-    for (let i = 0; i < frameCount; i += blockSize) {
-      let sum = 0;
-      let count = 0;
-      for (let j = i; j < Math.min(i + blockSize, frameCount); j++) {
-        sum += this.inputBuffer[j] || 0;
-        count++;
+    for (let frame = 0; frame < frames; frame += 1) {
+      let mono = 0;
+      for (let channel = 0; channel < input.length; channel += 1) mono += input[channel][frame] || 0;
+      mono /= input.length;
+      this.bucketSum += mono;
+      this.bucketCount += 1;
+      this.sourceFrames += 1;
+
+      if (this.sourceFrames + 1e-6 >= this.ratio) {
+        const average = this.bucketSum / this.bucketCount;
+        const sample = Math.max(-1, Math.min(1, average));
+        this.pcmChunk.push(sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff));
+        this.sourceFrames -= this.ratio;
+        this.bucketSum = 0;
+        this.bucketCount = 0;
+        if (this.pcmChunk.length >= this.chunkSamples) this.emitChunk();
       }
-      this.outputBuffer[outIdx] = sum / count;
-      outIdx++;
     }
-
-    // Convert to 16-bit linear PCM (Int16Array)
-    const int16 = new Int16Array(outLen);
-    for (let i = 0; i < outLen; i++) {
-      const clamped = Math.max(-1, Math.min(1, this.outputBuffer[i]));
-      int16[i] = clamped * 0x7fff;
-    }
-
-    // Emit base64 chunk to parent via postMessage (Worklet -> Offscreen bridge)
-    // Note: Worklet postMessage is async; offscreen.js listens via onmessage.
-    const byteArray = new Uint8Array(int16.buffer);
-    const base64 = btoa(String.fromCharCode(...byteArray));
-    this.port.postMessage({ type: 'PCM_CHUNK', data: base64, sampleRate, channelCount: 1 });
-
-    // Write downsampled mono to output (so AudioContext.destination plays it)
-    if (output && output[0]) {
-      output[0].set(this.outputBuffer.slice(0, Math.min(outLen, output[0].length)));
-    }
-
-    this.frameCount += frameCount;
-    return true; // Continue processing
+    return true;
   }
 }
 
