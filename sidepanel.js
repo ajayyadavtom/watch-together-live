@@ -5,17 +5,30 @@
  */
 (() => {
   const STORAGE_KEY_NAME = 'wt_display_name';
+  const STORAGE_KEY_TURN = 'wt_turn_credentials';
+  const GOOGLE_STUN_SERVER = { urls: 'stun:stun.l.google.com:19302' };
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
   const CONNECT_TIMEOUT_MS = 15000;
+  const SIGNALING_RECONNECT_TIMEOUT_MS = 8000;
   const MAX_HOST_ID_RETRIES = 3;
 
   // DOM Elements
   const badgeEl = document.getElementById('connection-badge');
   const badgeTextEl = document.getElementById('connection-badge-text');
+  const toggleSettingsBtn = document.getElementById('toggle-settings-btn');
   const displayNameInput = document.getElementById('display-name-input');
   const refreshTabBtn = document.getElementById('refresh-tab-btn');
   const tabVideoStatusEl = document.getElementById('tab-video-status');
+
+  const settingsPanelEl = document.getElementById('settings-panel');
+  const settingsForm = document.getElementById('settings-form');
+  const iceModeBadgeEl = document.getElementById('ice-mode-badge');
+  const turnUrlsInput = document.getElementById('turn-urls-input');
+  const turnUsernameInput = document.getElementById('turn-username-input');
+  const turnCredentialInput = document.getElementById('turn-credential-input');
+  const clearTurnBtn = document.getElementById('clear-turn-btn');
+  const settingsFeedbackEl = document.getElementById('settings-feedback');
 
   const alertBannerEl = document.getElementById('alert-banner');
   const alertBannerTextEl = document.getElementById('alert-banner-text');
@@ -36,6 +49,29 @@
   const syncNowBtn = document.getElementById('sync-now-btn');
   const leaveRoomBtn = document.getElementById('leave-room-btn');
 
+  const callStatusTextEl = document.getElementById('call-status-text');
+  const grantMediaBtn = document.getElementById('grant-media-btn');
+  const mediaPermDotEl = document.getElementById('media-perm-dot');
+  const incomingCallBarEl = document.getElementById('incoming-call-bar');
+  const incomingCallTextEl = document.getElementById('incoming-call-text');
+  const answerCallBtn = document.getElementById('answer-call-btn');
+  const declineCallBtn = document.getElementById('decline-call-btn');
+
+  const localVideoTileEl = document.getElementById('local-video-tile');
+  const localVideoEl = document.getElementById('local-video');
+  const localVideoPlaceholderEl = document.getElementById('local-video-placeholder');
+  const localStateBadgesEl = document.getElementById('local-state-badges');
+
+  const remoteVideoTileEl = document.getElementById('remote-video-tile');
+  const remoteVideoEl = document.getElementById('remote-video');
+  const remoteVideoPlaceholderEl = document.getElementById('remote-video-placeholder');
+  const remoteVideoLabelEl = document.getElementById('remote-video-label');
+  const remoteStateBadgesEl = document.getElementById('remote-state-badges');
+
+  const callToggleBtn = document.getElementById('call-toggle-btn');
+  const muteMicBtn = document.getElementById('mute-mic-btn');
+  const toggleCamBtn = document.getElementById('toggle-cam-btn');
+
   const chatMessagesEl = document.getElementById('chat-messages');
   const chatEmptyStateEl = document.getElementById('chat-empty-state');
   const chatForm = document.getElementById('chat-form');
@@ -54,8 +90,32 @@
   let pendingGuestConn = null;
   let roomPeerNames = [];
 
+  // Phase 2: ICE/TURN & Voice/Video Call State
+  let turnSettings = {
+    urls: '',
+    username: '',
+    credential: '',
+  };
+  let localStream = null;
+  let isCallActive = false;
+  let isCallTransitioning = false;
+  let isMicMuted = false;
+  let isCamOff = false;
+  let pendingIncomingCall = null;
+  let pendingIncomingPeerName = 'Peer';
+  let primaryRemotePeerId = null;
+
   /** @type {Map<string, { conn: any, name: string, announced: boolean }>} */
   const connections = new Map();
+
+  /** @type {Map<string, { call: any, remoteStream: MediaStream | null, peerName: string }>} */
+  const mediaCalls = new Map();
+
+  /** @type {Map<string, { micMuted: boolean, camOff: boolean }>} */
+  const remoteMediaStates = new Map();
+
+  /** @type {Map<string, HTMLAudioElement>} */
+  const extraAudioEls = new Map();
 
   function generateDefaultName() {
     const suffix = Math.floor(100 + Math.random() * 900);
@@ -158,6 +218,7 @@
       : role === 'host'
         ? 'Waiting for a peer to join...'
         : 'Connect with a peer to chat...';
+    updateCallControlsUI();
   }
 
   function showLobbyView() {
@@ -228,6 +289,7 @@
   function cleanupPeer() {
     isCleaningUp = true;
     clearConnectTimeout();
+    stopCall({ notifyPeers: false });
 
     if (pendingGuestConn) {
       try {
@@ -382,6 +444,1015 @@
     }
   }
 
+  // --- Phase 2: ICE/STUN/TURN Config & Media Permissions ---
+
+  function parseTurnUrls(rawUrls) {
+    if (typeof rawUrls !== 'string') {
+      return [];
+    }
+    return rawUrls
+      .split(/[\n,]+/)
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => (/^(turns?|stuns?):/i.test(entry) ? entry : `turn:${entry}`));
+  }
+
+  function hasValidTurnConfig(settings = turnSettings) {
+    const urls = parseTurnUrls(settings.urls);
+    const username = typeof settings.username === 'string' ? settings.username.trim() : '';
+    const credential = typeof settings.credential === 'string' ? settings.credential.trim() : '';
+    return urls.length > 0 && Boolean(username) && Boolean(credential);
+  }
+
+  function buildIceServers() {
+    const servers = [GOOGLE_STUN_SERVER];
+    if (hasValidTurnConfig()) {
+      const urls = parseTurnUrls(turnSettings.urls);
+      servers.push({
+        urls: urls.length === 1 ? urls[0] : urls,
+        username: turnSettings.username.trim(),
+        credential: turnSettings.credential.trim(),
+      });
+    }
+    return servers;
+  }
+
+  function buildPeerOptions() {
+    return {
+      debug: 1,
+      config: {
+        iceServers: buildIceServers(),
+        sdpSemantics: 'unified-plan',
+      },
+    };
+  }
+
+  function updateIceBadgeUI() {
+    if (!iceModeBadgeEl) {
+      return;
+    }
+    if (hasValidTurnConfig()) {
+      iceModeBadgeEl.textContent = 'STUN + Metered TURN';
+      iceModeBadgeEl.classList.add('has-turn');
+    } else {
+      iceModeBadgeEl.textContent = 'STUN only';
+      iceModeBadgeEl.classList.remove('has-turn');
+    }
+  }
+
+  function setSettingsFeedback(message, tone = 'default') {
+    if (!settingsFeedbackEl) {
+      return;
+    }
+    settingsFeedbackEl.textContent = message;
+    settingsFeedbackEl.className = 'settings-feedback';
+    if (tone === 'saved') {
+      settingsFeedbackEl.classList.add('is-saved');
+    } else if (tone === 'error') {
+      settingsFeedbackEl.classList.add('is-error');
+    }
+  }
+
+  function toggleSettingsPanel() {
+    const isHidden = settingsPanelEl.classList.toggle('hidden');
+    toggleSettingsBtn.setAttribute('aria-expanded', String(!isHidden));
+  }
+
+  function applyUpdatedIceConfigToActivePeer() {
+    if (peer && !peer.destroyed && peer.options) {
+      peer.options.config = buildPeerOptions().config;
+    }
+  }
+
+  async function saveTurnSettingsFromInputs() {
+    const urls = turnUrlsInput.value.trim();
+    const username = turnUsernameInput.value.trim();
+    const credential = turnCredentialInput.value.trim();
+
+    const anyFilled = Boolean(urls || username || credential);
+    const allFilled = Boolean(urls && username && credential);
+
+    if (anyFilled && !allFilled) {
+      setSettingsFeedback('Enter TURN URL, username, and credential.', 'error');
+      return;
+    }
+
+    const parsedUrls = parseTurnUrls(urls);
+    if (anyFilled && parsedUrls.some((item) => /\s/.test(item))) {
+      setSettingsFeedback('Invalid TURN URL format.', 'error');
+      return;
+    }
+
+    turnSettings = { urls, username, credential };
+    try {
+      await chrome.storage.local.set({ [STORAGE_KEY_TURN]: turnSettings });
+      updateIceBadgeUI();
+      applyUpdatedIceConfigToActivePeer();
+      setSettingsFeedback(
+        allFilled ? 'Saved STUN + Metered TURN.' : 'Saved (Google STUN only).',
+        'saved'
+      );
+    } catch (_err) {
+      setSettingsFeedback('Failed to save to storage.', 'error');
+    }
+  }
+
+  async function clearTurnSettings() {
+    turnSettings = { urls: '', username: '', credential: '' };
+    turnUrlsInput.value = '';
+    turnUsernameInput.value = '';
+    turnCredentialInput.value = '';
+    try {
+      await chrome.storage.local.remove([STORAGE_KEY_TURN]);
+    } catch (_err) {
+      // Ignore storage remove failure.
+    }
+    updateIceBadgeUI();
+    applyUpdatedIceConfigToActivePeer();
+    setSettingsFeedback('TURN cleared. Using Google STUN.', 'saved');
+  }
+
+  async function queryMediaPermissionState(name) {
+    if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+      return 'unknown';
+    }
+    try {
+      const status = await navigator.permissions.query({ name });
+      return status.state;
+    } catch (_err) {
+      return 'unknown';
+    }
+  }
+
+  async function refreshMediaPermissionsUI() {
+    if (!mediaPermDotEl || !grantMediaBtn) {
+      return;
+    }
+    const [micState, camState] = await Promise.all([
+      queryMediaPermissionState('microphone'),
+      queryMediaPermissionState('camera'),
+    ]);
+
+    mediaPermDotEl.className = 'media-perm-dot';
+    if (micState === 'granted' && camState === 'granted') {
+      mediaPermDotEl.classList.add('is-granted');
+      grantMediaBtn.title = 'Microphone and camera access allowed (click to manage)';
+    } else if (micState === 'granted') {
+      mediaPermDotEl.classList.add('is-granted');
+      grantMediaBtn.title = 'Microphone allowed; click to manage camera access';
+    } else if (micState === 'denied' || camState === 'denied') {
+      mediaPermDotEl.classList.add('is-denied');
+      grantMediaBtn.title = 'Microphone or camera blocked — click to open permissions page';
+    } else {
+      mediaPermDotEl.classList.add('is-prompt');
+      grantMediaBtn.title = 'Click to allow microphone and camera access';
+    }
+  }
+
+  async function openPermissionsPage() {
+    const baseUrl = chrome.runtime.getURL('permissions.html');
+    const autoUrl = `${baseUrl}?auto=1`;
+    try {
+      if (chrome.tabs && chrome.tabs.query && chrome.tabs.create) {
+        const existingTabs = await chrome.tabs.query({ url: `${baseUrl}*` });
+        if (existingTabs && existingTabs.length > 0 && typeof existingTabs[0].id === 'number') {
+          await chrome.tabs.update(existingTabs[0].id, { active: true });
+          if (typeof existingTabs[0].windowId === 'number' && chrome.windows && chrome.windows.update) {
+            await chrome.windows.update(existingTabs[0].windowId, { focused: true });
+          }
+          return;
+        }
+        await chrome.tabs.create({ url: autoUrl });
+        return;
+      }
+    } catch (_err) {
+      // Fallback to window.open below.
+    }
+    window.open(autoUrl, '_blank', 'noopener');
+  }
+
+  // --- Phase 2: PeerJS Voice & Video Call Controls ---
+
+  function stopMediaTracks(stream) {
+    if (!stream) {
+      return;
+    }
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch (_err) {
+        // Ignore stop errors.
+      }
+    }
+  }
+
+  function renderStateBadges(containerEl, { micMuted, camOff }) {
+    if (!containerEl) {
+      return;
+    }
+    containerEl.textContent = '';
+    if (micMuted) {
+      const micTag = document.createElement('span');
+      micTag.className = 'state-pill';
+      micTag.textContent = 'Muted';
+      containerEl.appendChild(micTag);
+    }
+    if (camOff) {
+      const camTag = document.createElement('span');
+      camTag.className = 'state-pill';
+      camTag.textContent = 'No Cam';
+      containerEl.appendChild(camTag);
+    }
+  }
+
+  function updateLocalPreviewUI() {
+    const hasStream = Boolean(localStream);
+    const hasVideoTrack = hasStream && localStream.getVideoTracks().length > 0;
+    localVideoEl.muted = true;
+
+    if (!hasStream) {
+      if (localVideoEl.srcObject) {
+        localVideoEl.srcObject = null;
+      }
+      localVideoTileEl.classList.remove('is-active');
+      localVideoPlaceholderEl.classList.remove('hidden');
+      localVideoPlaceholderEl.textContent = 'Local (Muted)';
+      renderStateBadges(localStateBadgesEl, { micMuted: false, camOff: false });
+      return;
+    }
+
+    if (localVideoEl.srcObject !== localStream) {
+      localVideoEl.srcObject = localStream;
+      localVideoEl.play().catch(() => {});
+    }
+    localVideoTileEl.classList.add('is-active');
+
+    if (!hasVideoTrack) {
+      localVideoPlaceholderEl.classList.remove('hidden');
+      localVideoPlaceholderEl.textContent = 'Voice Only (Muted)';
+    } else if (isCamOff) {
+      localVideoPlaceholderEl.classList.remove('hidden');
+      localVideoPlaceholderEl.textContent = 'Camera Off';
+    } else {
+      localVideoPlaceholderEl.classList.add('hidden');
+    }
+
+    renderStateBadges(localStateBadgesEl, {
+      micMuted: isMicMuted,
+      camOff: !hasVideoTrack || isCamOff,
+    });
+  }
+
+  function updateRemotePreviewUI() {
+    const entry = primaryRemotePeerId ? mediaCalls.get(primaryRemotePeerId) : null;
+    remoteVideoEl.muted = false;
+
+    if (!entry) {
+      if (remoteVideoEl.srcObject) {
+        remoteVideoEl.srcObject = null;
+      }
+      remoteVideoTileEl.classList.remove('is-active');
+      remoteVideoLabelEl.textContent = 'Remote';
+      remoteVideoPlaceholderEl.classList.remove('hidden');
+      remoteVideoPlaceholderEl.textContent = isCallActive ? 'Calling...' : 'Remote';
+      renderStateBadges(remoteStateBadgesEl, { micMuted: false, camOff: false });
+      return;
+    }
+
+    remoteVideoLabelEl.textContent = entry.peerName || 'Remote';
+    const stream = entry.remoteStream;
+    const remoteState = remoteMediaStates.get(primaryRemotePeerId) || {
+      micMuted: false,
+      camOff: false,
+    };
+
+    if (!stream) {
+      if (remoteVideoEl.srcObject) {
+        remoteVideoEl.srcObject = null;
+      }
+      remoteVideoTileEl.classList.add('is-active');
+      remoteVideoPlaceholderEl.classList.remove('hidden');
+      remoteVideoPlaceholderEl.textContent = 'Connecting media...';
+      renderStateBadges(remoteStateBadgesEl, remoteState);
+      return;
+    }
+
+    if (remoteVideoEl.srcObject !== stream) {
+      remoteVideoEl.srcObject = stream;
+      remoteVideoEl.muted = false;
+      remoteVideoEl.play().catch((err) => {
+        if (err && err.name === 'NotAllowedError') {
+          showAlert('Click the Remote video tile once to enable audio playback.', 'info');
+        }
+      });
+    }
+
+    remoteVideoTileEl.classList.add('is-active');
+    const hasVideo = stream.getVideoTracks().some((track) => track.readyState !== 'ended');
+    if (!hasVideo) {
+      remoteVideoPlaceholderEl.classList.remove('hidden');
+      remoteVideoPlaceholderEl.textContent = `${entry.peerName || 'Peer'} (Voice Only)`;
+    } else if (remoteState.camOff) {
+      remoteVideoPlaceholderEl.classList.remove('hidden');
+      remoteVideoPlaceholderEl.textContent = 'Camera Off';
+    } else {
+      remoteVideoPlaceholderEl.classList.add('hidden');
+    }
+
+    renderStateBadges(remoteStateBadgesEl, remoteState);
+  }
+
+  function updateCallStatusText(overrideText = null, tone = 'idle') {
+    if (!callStatusTextEl) {
+      return;
+    }
+    callStatusTextEl.className = 'call-status-text';
+    if (overrideText) {
+      callStatusTextEl.textContent = overrideText;
+    } else if (pendingIncomingCall) {
+      callStatusTextEl.textContent = 'Incoming call';
+      callStatusTextEl.classList.add('is-ringing');
+      return;
+    } else if (isCallActive) {
+      const hasConnectedStream = Array.from(mediaCalls.values()).some((item) => Boolean(item.remoteStream));
+      callStatusTextEl.textContent = hasConnectedStream ? 'In call' : 'Calling...';
+      callStatusTextEl.classList.add(hasConnectedStream ? 'is-live' : 'is-ringing');
+      return;
+    } else {
+      callStatusTextEl.textContent = 'Idle';
+    }
+
+    if (tone === 'live') {
+      callStatusTextEl.classList.add('is-live');
+    } else if (tone === 'ringing') {
+      callStatusTextEl.classList.add('is-ringing');
+    }
+  }
+
+  function updateCallControlsUI() {
+    const hasOpenPeers = getOpenConnections().length > 0;
+    const hasAudioTrack = Boolean(localStream && localStream.getAudioTracks().length > 0);
+    const hasVideoTrack = Boolean(localStream && localStream.getVideoTracks().length > 0);
+
+    if (isCallActive) {
+      callToggleBtn.textContent = 'Stop Call';
+      callToggleBtn.className = 'btn btn-danger btn-sm call-toggle-btn';
+      callToggleBtn.disabled = isCallTransitioning;
+      callToggleBtn.title = 'End voice and video call';
+    } else if (pendingIncomingCall) {
+      callToggleBtn.textContent = 'Answer Call';
+      callToggleBtn.className = 'btn btn-primary btn-sm call-toggle-btn';
+      callToggleBtn.disabled = isCallTransitioning;
+      callToggleBtn.title = 'Answer incoming call';
+    } else {
+      callToggleBtn.textContent = 'Start Call';
+      callToggleBtn.className = 'btn btn-primary btn-sm call-toggle-btn';
+      callToggleBtn.disabled = isCallTransitioning || !hasOpenPeers;
+      callToggleBtn.title = hasOpenPeers
+        ? 'Start P2P voice & video call with connected peer'
+        : 'Connect with a peer to start a call';
+    }
+
+    muteMicBtn.disabled = !isCallActive || !hasAudioTrack;
+    muteMicBtn.setAttribute('aria-pressed', String(isCallActive && isMicMuted));
+    muteMicBtn.classList.toggle('btn-toggle-active', isCallActive && isMicMuted);
+    muteMicBtn.textContent = !isCallActive
+      ? 'Mute Mic'
+      : !hasAudioTrack
+        ? 'No Mic'
+        : isMicMuted
+          ? 'Unmute Mic'
+          : 'Mute Mic';
+    muteMicBtn.title = !isCallActive
+      ? 'Start a call to mute microphone'
+      : !hasAudioTrack
+        ? 'No microphone detected'
+        : isMicMuted
+          ? 'Unmute microphone'
+          : 'Mute microphone';
+
+    toggleCamBtn.disabled = !isCallActive || !hasVideoTrack;
+    toggleCamBtn.setAttribute('aria-pressed', String(isCallActive && isCamOff));
+    toggleCamBtn.classList.toggle('btn-toggle-active', isCallActive && isCamOff);
+    toggleCamBtn.textContent = !isCallActive
+      ? 'Camera Off'
+      : !hasVideoTrack
+        ? 'No Cam'
+        : isCamOff
+          ? 'Camera On'
+          : 'Camera Off';
+    toggleCamBtn.title = !isCallActive
+      ? 'Start a call to toggle camera'
+      : !hasVideoTrack
+        ? 'No camera detected'
+        : isCamOff
+          ? 'Turn camera on'
+          : 'Turn camera off';
+
+    updateCallStatusText();
+    updateLocalPreviewUI();
+    updateRemotePreviewUI();
+  }
+
+  function showIncomingCallUI(callerName) {
+    incomingCallTextEl.textContent = `${callerName} is calling...`;
+    incomingCallBarEl.classList.remove('hidden');
+    updateCallControlsUI();
+  }
+
+  function clearIncomingCallUI() {
+    incomingCallBarEl.classList.add('hidden');
+    incomingCallTextEl.textContent = 'Incoming call...';
+  }
+
+  function attachExtraRemoteAudio(peerId, stream) {
+    let audioEl = extraAudioEls.get(peerId);
+    if (!audioEl) {
+      audioEl = document.createElement('audio');
+      audioEl.autoplay = true;
+      audioEl.playsInline = true;
+      audioEl.className = 'sr-only';
+      document.body.appendChild(audioEl);
+      extraAudioEls.set(peerId, audioEl);
+    }
+    if (audioEl.srcObject !== stream) {
+      audioEl.srcObject = stream;
+      audioEl.play().catch(() => {});
+    }
+  }
+
+  function removeExtraRemoteAudio(peerId) {
+    const audioEl = extraAudioEls.get(peerId);
+    if (!audioEl) {
+      return;
+    }
+    try {
+      audioEl.pause();
+      audioEl.srcObject = null;
+      audioEl.remove();
+    } catch (_err) {
+      // Ignore cleanup errors.
+    }
+    extraAudioEls.delete(peerId);
+  }
+
+  function removePeerCallEntry(peerId) {
+    const existing = mediaCalls.get(peerId);
+    if (existing) {
+      mediaCalls.delete(peerId);
+      try {
+        existing.call.close();
+      } catch (_err) {
+        // Ignore close errors.
+      }
+    }
+    remoteMediaStates.delete(peerId);
+    removeExtraRemoteAudio(peerId);
+
+    if (primaryRemotePeerId === peerId) {
+      const nextPeer = mediaCalls.keys().next();
+      primaryRemotePeerId = nextPeer.done ? null : nextPeer.value;
+      if (primaryRemotePeerId) {
+        const nextEntry = mediaCalls.get(primaryRemotePeerId);
+        removeExtraRemoteAudio(primaryRemotePeerId);
+        if (nextEntry && nextEntry.remoteStream) {
+          remoteVideoEl.srcObject = nextEntry.remoteStream;
+        }
+      }
+    }
+  }
+
+  function broadcastLocalMediaState() {
+    if (getOpenConnections().length === 0) {
+      return;
+    }
+    broadcastToPeers({
+      type: 'CALL_MEDIA_STATE',
+      micMuted: isMicMuted,
+      camOff: isCamOff,
+      senderName: displayName,
+    });
+  }
+
+  function stopCall({ notifyPeers = true, reason = '' } = {}) {
+    if (notifyPeers && getOpenConnections().length > 0 && (isCallActive || mediaCalls.size > 0)) {
+      broadcastToPeers({
+        type: 'CALL_ENDED',
+        senderName: displayName,
+      });
+    }
+
+    if (pendingIncomingCall) {
+      const pending = pendingIncomingCall;
+      pendingIncomingCall = null;
+      pendingIncomingPeerName = 'Peer';
+      clearIncomingCallUI();
+      try {
+        pending.close();
+      } catch (_err) {
+        // Ignore close error.
+      }
+    }
+
+    for (const peerId of Array.from(mediaCalls.keys())) {
+      removePeerCallEntry(peerId);
+    }
+    mediaCalls.clear();
+    remoteMediaStates.clear();
+    primaryRemotePeerId = null;
+
+    if (localStream) {
+      stopMediaTracks(localStream);
+      localStream = null;
+    }
+
+    isCallActive = false;
+    isMicMuted = false;
+    isCamOff = false;
+
+    if (reason) {
+      appendSystemMessage(reason);
+    }
+
+    updateCallControlsUI();
+  }
+
+  async function acquireLocalMediaStream() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      showAlert('Media devices API is unavailable in this browser context.');
+      return null;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      refreshMediaPermissionsUI();
+      return stream;
+    } catch (err) {
+      const errName = err && err.name ? err.name : '';
+
+      // Graceful fallback when no camera is attached or video constraints fail.
+      if (errName === 'NotFoundError' || errName === 'OverconstrainedError') {
+        try {
+          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          refreshMediaPermissionsUI();
+          showAlert('No camera detected — joined with voice only.', 'info');
+          return audioOnly;
+        } catch (audioErr) {
+          const audioErrName = audioErr && audioErr.name ? audioErr.name : '';
+          if (audioErrName === 'NotFoundError') {
+            try {
+              const videoOnly = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+              refreshMediaPermissionsUI();
+              showAlert('No microphone detected — joined with video only.', 'info');
+              return videoOnly;
+            } catch (_videoErr) {
+              showAlert('No microphone or camera was found on this device.');
+              return null;
+            }
+          }
+          showMediaAccessError(audioErr);
+          return null;
+        }
+      }
+
+      showMediaAccessError(err);
+      return null;
+    }
+  }
+
+  function showMediaAccessError(err) {
+    const errName = err && err.name ? err.name : '';
+    refreshMediaPermissionsUI();
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      showAlert(
+        'Microphone/camera permission is needed. Click "Grant Mic/Cam" to allow access in a browser tab.'
+      );
+    } else if (errName === 'NotReadableError' || errName === 'AbortError') {
+      showAlert('Microphone or camera is busy or could not be opened. Close other apps and retry.');
+    } else {
+      showAlert(
+        `Unable to access microphone/camera: ${err && err.message ? err.message : errName || 'Unknown error'}`
+      );
+    }
+  }
+
+  function wireLocalTrackEndListeners(stream) {
+    for (const track of stream.getTracks()) {
+      track.addEventListener('ended', () => {
+        if (!isCallActive || localStream !== stream) {
+          return;
+        }
+        const anyLive = stream.getTracks().some((t) => t.readyState === 'live');
+        if (!anyLive) {
+          stopCall({ notifyPeers: true, reason: 'Call ended because media input stopped.' });
+        } else {
+          if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+            isCamOff = true;
+          }
+          if (stream.getAudioTracks().every((t) => t.readyState === 'ended')) {
+            isMicMuted = true;
+          }
+          broadcastLocalMediaState();
+          updateCallControlsUI();
+        }
+      });
+    }
+  }
+
+  async function ensureSignalingConnected() {
+    if (!peer || peer.destroyed) {
+      throw new Error('Peer session is not initialized.');
+    }
+    if (!peer.disconnected && peer.open) {
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Timed out reconnecting to PeerJS signaling server.'));
+      }, SIGNALING_RECONNECT_TIMEOUT_MS);
+
+      const onOpen = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        peer.off('open', onOpen);
+        peer.off('error', onError);
+      };
+
+      peer.on('open', onOpen);
+      peer.on('error', onError);
+      if (peer.disconnected) {
+        try {
+          peer.reconnect();
+        } catch (reconnectErr) {
+          cleanup();
+          reject(reconnectErr);
+        }
+      }
+    });
+  }
+
+  function attachMediaCallListeners(call, peerName) {
+    const remotePeerId = call.peer;
+
+    call.on('stream', (remoteStream) => {
+      const currentEntry = mediaCalls.get(remotePeerId);
+      if (!currentEntry || currentEntry.call !== call) {
+        return;
+      }
+
+      currentEntry.remoteStream = remoteStream;
+      if (!primaryRemotePeerId || primaryRemotePeerId === remotePeerId) {
+        primaryRemotePeerId = remotePeerId;
+        updateRemotePreviewUI();
+      } else {
+        attachExtraRemoteAudio(remotePeerId, remoteStream);
+      }
+
+      const refreshOnTrackChange = () => {
+        if (mediaCalls.get(remotePeerId)?.call === call) {
+          updateRemotePreviewUI();
+        }
+      };
+      remoteStream.addEventListener('addtrack', refreshOnTrackChange);
+      remoteStream.addEventListener('removetrack', refreshOnTrackChange);
+
+      updateCallStatusText('In call', 'live');
+    });
+
+    call.on('iceStateChanged', (state) => {
+      const currentEntry = mediaCalls.get(remotePeerId);
+      if (!currentEntry || currentEntry.call !== call) {
+        return;
+      }
+      if (state === 'checking') {
+        updateCallStatusText('Connecting media...', 'ringing');
+      } else if (state === 'connected' || state === 'completed') {
+        updateCallStatusText('In call', 'live');
+      } else if (state === 'disconnected') {
+        updateCallStatusText('Reconnecting...', 'ringing');
+      }
+    });
+
+    call.on('close', () => {
+      const currentEntry = mediaCalls.get(remotePeerId);
+      if (!currentEntry || currentEntry.call !== call) {
+        return;
+      }
+      removePeerCallEntry(remotePeerId);
+      if (mediaCalls.size === 0 && isCallActive) {
+        stopCall({ notifyPeers: false, reason: `${peerName || 'Peer'} ended the call.` });
+      } else {
+        updateCallControlsUI();
+      }
+    });
+
+    call.on('error', (err) => {
+      const currentEntry = mediaCalls.get(remotePeerId);
+      if (!currentEntry || currentEntry.call !== call) {
+        return;
+      }
+      console.warn('[WatchTogether] MediaConnection error:', err);
+      removePeerCallEntry(remotePeerId);
+      showAlert(
+        'Media call failed to connect (NAT/firewall). Try adding free Metered TURN credentials in Settings.'
+      );
+      if (mediaCalls.size === 0 && isCallActive) {
+        stopCall({ notifyPeers: false });
+      } else {
+        updateCallControlsUI();
+      }
+    });
+  }
+
+  async function startCall() {
+    if (isCallTransitioning) {
+      return;
+    }
+    if (isCallActive) {
+      stopCall({ notifyPeers: true, reason: 'You ended the call.' });
+      return;
+    }
+    if (pendingIncomingCall) {
+      await answerIncomingCall();
+      return;
+    }
+
+    const openConns = getOpenConnections();
+    if (openConns.length === 0) {
+      showAlert('Connect with a peer in a room before starting a call.', 'info');
+      return;
+    }
+
+    isCallTransitioning = true;
+    updateCallControlsUI();
+    updateCallStatusText('Starting...', 'ringing');
+
+    try {
+      const stream = await acquireLocalMediaStream();
+      if (!stream) {
+        return;
+      }
+
+      if (isCleaningUp || !peer || peer.destroyed || getOpenConnections().length === 0) {
+        stopMediaTracks(stream);
+        return;
+      }
+
+      // If an incoming call arrived while acquiring permissions/camera, answer it directly.
+      if (pendingIncomingCall) {
+        await answerIncomingCallWithStream(stream);
+        return;
+      }
+
+      await ensureSignalingConnected();
+
+      localStream = stream;
+      wireLocalTrackEndListeners(stream);
+      isCallActive = true;
+      isMicMuted = stream.getAudioTracks().length === 0;
+      isCamOff = stream.getVideoTracks().length === 0;
+
+      for (const entry of getOpenConnections()) {
+        const call = peer.call(entry.conn.peer, localStream, {
+          metadata: { name: displayName },
+        });
+        if (!call) {
+          continue;
+        }
+        if (!primaryRemotePeerId) {
+          primaryRemotePeerId = entry.conn.peer;
+        }
+        mediaCalls.set(entry.conn.peer, {
+          call,
+          remoteStream: null,
+          peerName: entry.name || 'Peer',
+        });
+        attachMediaCallListeners(call, entry.name || 'Peer');
+      }
+
+      if (mediaCalls.size === 0) {
+        stopCall({ notifyPeers: false });
+        showAlert('Could not initiate PeerJS media call. Try again.');
+        return;
+      }
+
+      broadcastLocalMediaState();
+      appendSystemMessage('Started voice & video call.');
+    } catch (err) {
+      stopCall({ notifyPeers: false });
+      showAlert(err && err.message ? err.message : 'Failed to start call.');
+    } finally {
+      isCallTransitioning = false;
+      updateCallControlsUI();
+    }
+  }
+
+  async function answerIncomingCallWithStream(stream) {
+    const incoming = pendingIncomingCall;
+    const callerName = pendingIncomingPeerName || 'Peer';
+    if (!incoming || isCleaningUp || !peer || peer.destroyed) {
+      stopMediaTracks(stream);
+      return;
+    }
+
+    pendingIncomingCall = null;
+    pendingIncomingPeerName = 'Peer';
+    clearIncomingCallUI();
+
+    localStream = stream;
+    wireLocalTrackEndListeners(stream);
+    isCallActive = true;
+    isMicMuted = stream.getAudioTracks().length === 0;
+    isCamOff = stream.getVideoTracks().length === 0;
+
+    if (!primaryRemotePeerId) {
+      primaryRemotePeerId = incoming.peer;
+    }
+    mediaCalls.set(incoming.peer, {
+      call: incoming,
+      remoteStream: null,
+      peerName: callerName,
+    });
+    attachMediaCallListeners(incoming, callerName);
+    incoming.answer(localStream);
+
+    broadcastLocalMediaState();
+    appendSystemMessage(`Joined call with ${callerName}.`);
+  }
+
+  async function answerIncomingCall() {
+    if (isCallTransitioning || !pendingIncomingCall) {
+      return;
+    }
+    isCallTransitioning = true;
+    updateCallControlsUI();
+    updateCallStatusText('Connecting...', 'ringing');
+
+    try {
+      const stream = await acquireLocalMediaStream();
+      if (!stream) {
+        return;
+      }
+      await answerIncomingCallWithStream(stream);
+    } catch (err) {
+      showAlert(err && err.message ? err.message : 'Failed to answer call.');
+    } finally {
+      isCallTransitioning = false;
+      updateCallControlsUI();
+    }
+  }
+
+  function declineIncomingCall() {
+    if (!pendingIncomingCall) {
+      return;
+    }
+    const incoming = pendingIncomingCall;
+    const callerName = pendingIncomingPeerName || 'Peer';
+    pendingIncomingCall = null;
+    pendingIncomingPeerName = 'Peer';
+    clearIncomingCallUI();
+
+    const connEntry = connections.get(incoming.peer);
+    if (connEntry && connEntry.conn && connEntry.conn.open) {
+      try {
+        connEntry.conn.send({
+          type: 'CALL_DECLINED',
+          senderName: displayName,
+        });
+      } catch (_err) {
+        // Ignore send errors.
+      }
+    }
+
+    try {
+      incoming.close();
+    } catch (_err) {
+      // Ignore close errors.
+    }
+
+    appendSystemMessage(`Declined call from ${callerName}.`);
+    updateCallControlsUI();
+  }
+
+  function handleIncomingMediaCall(expectedPeer, incomingCall) {
+    if (peer !== expectedPeer || isCleaningUp) {
+      try {
+        incomingCall.close();
+      } catch (_err) {
+        // Ignore close errors.
+      }
+      return;
+    }
+
+    const remotePeerId = incomingCall.peer;
+    const connEntry = connections.get(remotePeerId);
+    const callerName =
+      sanitizeName(incomingCall.metadata && incomingCall.metadata.name) ||
+      (connEntry ? connEntry.name : '') ||
+      'Peer';
+
+    // Deterministic glare resolution when both peers call simultaneously.
+    if (mediaCalls.has(remotePeerId)) {
+      if (expectedPeer.id && expectedPeer.id < remotePeerId) {
+        try {
+          incomingCall.close();
+        } catch (_err) {
+          // Ignore close errors.
+        }
+        return;
+      }
+      removePeerCallEntry(remotePeerId);
+    }
+
+    if (isCallActive && localStream) {
+      if (!primaryRemotePeerId) {
+        primaryRemotePeerId = remotePeerId;
+      }
+      mediaCalls.set(remotePeerId, {
+        call: incomingCall,
+        remoteStream: null,
+        peerName: callerName,
+      });
+      attachMediaCallListeners(incomingCall, callerName);
+      incomingCall.answer(localStream);
+      broadcastLocalMediaState();
+      updateCallControlsUI();
+      return;
+    }
+
+    if (pendingIncomingCall && pendingIncomingCall !== incomingCall) {
+      try {
+        pendingIncomingCall.close();
+      } catch (_err) {
+        // Ignore previous pending close errors.
+      }
+    }
+
+    pendingIncomingCall = incomingCall;
+    pendingIncomingPeerName = callerName;
+
+    incomingCall.on('close', () => {
+      if (pendingIncomingCall === incomingCall) {
+        pendingIncomingCall = null;
+        pendingIncomingPeerName = 'Peer';
+        clearIncomingCallUI();
+        updateCallControlsUI();
+      }
+    });
+
+    incomingCall.on('error', () => {
+      if (pendingIncomingCall === incomingCall) {
+        pendingIncomingCall = null;
+        pendingIncomingPeerName = 'Peer';
+        clearIncomingCallUI();
+        updateCallControlsUI();
+      }
+    });
+
+    appendSystemMessage(`${callerName} is calling...`);
+    showIncomingCallUI(callerName);
+  }
+
+  function toggleMuteMic() {
+    if (!isCallActive || !localStream) {
+      return;
+    }
+    const audioTracks = localStream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      return;
+    }
+    isMicMuted = !isMicMuted;
+    for (const track of audioTracks) {
+      track.enabled = !isMicMuted;
+    }
+    broadcastLocalMediaState();
+    updateCallControlsUI();
+  }
+
+  function toggleCamera() {
+    if (!isCallActive || !localStream) {
+      return;
+    }
+    const videoTracks = localStream.getVideoTracks();
+    if (videoTracks.length === 0) {
+      return;
+    }
+    isCamOff = !isCamOff;
+    for (const track of videoTracks) {
+      track.enabled = !isCamOff;
+    }
+    broadcastLocalMediaState();
+    updateCallControlsUI();
+  }
+
   function handlePeerData(sourceConn, data) {
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') {
       return;
@@ -486,6 +1557,49 @@
         ...data,
         senderName,
       });
+      return;
+    }
+
+    if (data.type === 'CALL_ENDED') {
+      const peerName = sanitizeName(data.senderName) || (entry ? entry.name : 'Peer');
+      if (pendingIncomingCall && pendingIncomingCall.peer === sourceConn.peer) {
+        const pending = pendingIncomingCall;
+        pendingIncomingCall = null;
+        pendingIncomingPeerName = 'Peer';
+        clearIncomingCallUI();
+        try {
+          pending.close();
+        } catch (_err) {
+          // Ignore close error.
+        }
+      }
+      removePeerCallEntry(sourceConn.peer);
+      if (isCallActive && mediaCalls.size === 0) {
+        stopCall({ notifyPeers: false, reason: `${peerName} ended the call.` });
+      } else {
+        updateCallControlsUI();
+      }
+      return;
+    }
+
+    if (data.type === 'CALL_DECLINED') {
+      const peerName = sanitizeName(data.senderName) || (entry ? entry.name : 'Peer');
+      removePeerCallEntry(sourceConn.peer);
+      appendSystemMessage(`${peerName} declined the call.`);
+      if (isCallActive && mediaCalls.size === 0) {
+        stopCall({ notifyPeers: false });
+      } else {
+        updateCallControlsUI();
+      }
+      return;
+    }
+
+    if (data.type === 'CALL_MEDIA_STATE') {
+      remoteMediaStates.set(sourceConn.peer, {
+        micMuted: Boolean(data.micMuted),
+        camOff: Boolean(data.camOff),
+      });
+      updateRemotePreviewUI();
     }
   }
 
@@ -519,12 +1633,29 @@
     conn.on('close', () => {
       const existing = connections.get(conn.peer);
       connections.delete(conn.peer);
+
+      if (pendingIncomingCall && pendingIncomingCall.peer === conn.peer) {
+        const pending = pendingIncomingCall;
+        pendingIncomingCall = null;
+        pendingIncomingPeerName = 'Peer';
+        clearIncomingCallUI();
+        try {
+          pending.close();
+        } catch (_err) {
+          // Ignore close error.
+        }
+      }
+      removePeerCallEntry(conn.peer);
+
       if (!isCleaningUp && existing) {
         const departedName = existing.name || 'Guest';
         appendSystemMessage(`${departedName} left the room.`);
         if (role === 'host') {
           broadcastToPeers({ type: 'PEER_LIST', peers: getHostPeerNamesList() });
           broadcastToPeers({ type: 'SYSTEM', text: `${departedName} left the room.` });
+        }
+        if (isCallActive && mediaCalls.size === 0) {
+          stopCall({ notifyPeers: false, reason: 'Call ended because peer disconnected.' });
         }
         updatePeerCountUI();
       }
@@ -533,6 +1664,17 @@
     conn.on('error', (err) => {
       console.warn('[WatchTogether] Host DataChannel error:', err);
     });
+  }
+
+  function isFatalPeerError(err) {
+    const type = err && err.type ? err.type : '';
+    return (
+      type === 'invalid-id' ||
+      type === 'unavailable-id' ||
+      type === 'invalid-key' ||
+      type === 'browser-incompatible' ||
+      type === 'ssl-unavailable'
+    );
   }
 
   function createRoom(attempt = 0) {
@@ -549,7 +1691,7 @@
     setStatusBadge('connecting', 'Creating room...');
 
     const candidateRoomId = generateRoomId();
-    const hostPeer = new window.Peer(candidateRoomId, { debug: 1 });
+    const hostPeer = new window.Peer(candidateRoomId, buildPeerOptions());
     peer = hostPeer;
 
     let opened = false;
@@ -586,6 +1728,10 @@
       attachHostConnection(conn);
     });
 
+    hostPeer.on('call', (incomingCall) => {
+      handleIncomingMediaCall(hostPeer, incomingCall);
+    });
+
     hostPeer.on('disconnected', () => {
       if (peer !== hostPeer || isCleaningUp || hostPeer.destroyed) {
         return;
@@ -604,6 +1750,11 @@
       }
       if (!opened && err && err.type === 'unavailable-id' && attempt < MAX_HOST_ID_RETRIES) {
         createRoom(attempt + 1);
+        return;
+      }
+      // Keep active DataChannel room & video sync intact on non-fatal media/signaling errors.
+      if (opened && !isFatalPeerError(err) && getOpenConnections().length > 0) {
+        showAlert(describePeerError(err, candidateRoomId));
         return;
       }
       cleanupPeer();
@@ -639,10 +1790,11 @@
     setLobbyBusy(true);
     setStatusBadge('connecting', 'Connecting...');
 
-    const guestPeer = new window.Peer({ debug: 1 });
+    const guestPeer = new window.Peer(buildPeerOptions());
     peer = guestPeer;
     role = 'guest';
     currentRoomId = targetRoomId;
+    let hasJoinedRoom = false;
 
     connectTimeoutId = setTimeout(() => {
       if (peer !== guestPeer || isCleaningUp) {
@@ -655,7 +1807,7 @@
     }, CONNECT_TIMEOUT_MS);
 
     guestPeer.on('open', () => {
-      if (peer !== guestPeer || isCleaningUp) {
+      if (peer !== guestPeer || isCleaningUp || hasJoinedRoom) {
         return;
       }
 
@@ -671,6 +1823,7 @@
         }
         clearConnectTimeout();
         pendingGuestConn = null;
+        hasJoinedRoom = true;
         connections.set(conn.peer, {
           conn,
           name: 'Host',
@@ -717,8 +1870,28 @@
       });
     });
 
+    guestPeer.on('call', (incomingCall) => {
+      handleIncomingMediaCall(guestPeer, incomingCall);
+    });
+
+    guestPeer.on('disconnected', () => {
+      if (peer !== guestPeer || isCleaningUp || guestPeer.destroyed) {
+        return;
+      }
+      try {
+        guestPeer.reconnect();
+      } catch (_err) {
+        // Ignore if already destroyed.
+      }
+    });
+
     guestPeer.on('error', (err) => {
       if (peer !== guestPeer || isCleaningUp) {
+        return;
+      }
+      // Keep active DataChannel room & video sync intact on non-fatal media/signaling errors.
+      if (hasJoinedRoom && !isFatalPeerError(err) && getOpenConnections().length > 0) {
+        showAlert(describePeerError(err, targetRoomId));
         return;
       }
       cleanupPeer();
@@ -743,7 +1916,7 @@
       case 'socket-closed':
         return 'Unable to reach PeerJS signaling server. Check your internet connection.';
       case 'webrtc':
-        return 'WebRTC connection failed. A firewall or strict NAT may be blocking peer connections.';
+        return 'WebRTC connection failed. A firewall or strict NAT may be blocking peer connections (configure Metered TURN in Settings).';
       default:
         return err && err.message ? err.message : 'Peer connection error occurred.';
     }
@@ -835,15 +2008,28 @@
 
   async function loadSavedProfile() {
     try {
-      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME]);
+      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME, STORAGE_KEY_TURN]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
         displayName = savedName;
       }
+      const savedTurn = stored[STORAGE_KEY_TURN];
+      if (savedTurn && typeof savedTurn === 'object') {
+        turnSettings = {
+          urls: typeof savedTurn.urls === 'string' ? savedTurn.urls : '',
+          username: typeof savedTurn.username === 'string' ? savedTurn.username : '',
+          credential: typeof savedTurn.credential === 'string' ? savedTurn.credential : '',
+        };
+      }
     } catch (_err) {
-      // Fallback to generated default name.
+      // Fallback to defaults.
     }
     displayNameInput.value = displayName;
+    turnUrlsInput.value = turnSettings.urls;
+    turnUsernameInput.value = turnSettings.username;
+    turnCredentialInput.value = turnSettings.credential;
+    updateIceBadgeUI();
+    applyUpdatedIceConfigToActivePeer();
   }
 
   function persistDisplayName(value) {
@@ -854,6 +2040,27 @@
   }
 
   // Event Listeners
+  toggleSettingsBtn.addEventListener('click', toggleSettingsPanel);
+  settingsForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveTurnSettingsFromInputs();
+  });
+  clearTurnBtn.addEventListener('click', clearTurnSettings);
+
+  grantMediaBtn.addEventListener('click', openPermissionsPage);
+  callToggleBtn.addEventListener('click', startCall);
+  muteMicBtn.addEventListener('click', toggleMuteMic);
+  toggleCamBtn.addEventListener('click', toggleCamera);
+  answerCallBtn.addEventListener('click', answerIncomingCall);
+  declineCallBtn.addEventListener('click', declineIncomingCall);
+
+  remoteVideoTileEl.addEventListener('click', () => {
+    if (remoteVideoEl.srcObject) {
+      remoteVideoEl.muted = false;
+      remoteVideoEl.play().catch(() => {});
+    }
+  });
+
   createRoomBtn.addEventListener('click', () => createRoom(0));
 
   joinRoomForm.addEventListener('submit', (event) => {
@@ -880,9 +2087,19 @@
     persistDisplayName(displayNameInput.value);
   });
 
-  // Listen for local video play/pause/seek events from active tab's content.js.
+  // Listen for local video play/pause/seek events from active tab's content.js
+  // and permission updates from permissions.js.
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (!message || message.type !== 'VIDEO_EVENT') {
+    if (!message || typeof message.type !== 'string') {
+      return false;
+    }
+
+    if (message.type === 'MEDIA_PERMISSIONS_UPDATED') {
+      refreshMediaPermissionsUI();
+      return false;
+    }
+
+    if (message.type !== 'VIDEO_EVENT') {
       return false;
     }
 
@@ -933,6 +2150,16 @@
     }
   });
 
+  window.addEventListener('focus', () => {
+    refreshMediaPermissionsUI();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshMediaPermissionsUI();
+    }
+  });
+
   window.addEventListener('beforeunload', () => {
     cleanupPeer();
   });
@@ -940,5 +2167,6 @@
   // Initialize
   loadSavedProfile();
   refreshTabVideoStatus();
+  refreshMediaPermissionsUI();
   updateChatComposerState();
 })();

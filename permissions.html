@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WatchTogether Live — Microphone &amp; Camera Access</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="permissions-body">
+    <main class="permissions-card" role="main">
+      <header class="permissions-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">WT</span>
+          <div class="brand-copy">
+            <h1 class="brand-title">WatchTogether Live</h1>
+            <span class="brand-subtitle">Microphone &amp; Camera Permissions</span>
+          </div>
+        </div>
+      </header>
+
+      <p class="permissions-intro">
+        Chrome requires microphone and camera permissions to be granted in a browser tab
+        for this extension before you can start peer-to-peer voice and video calls from the
+        side panel. Media streams go directly between peers via WebRTC.
+      </p>
+
+      <section class="permissions-status-list" aria-label="Current permission status">
+        <div class="permissions-status-row">
+          <span class="permissions-device-name">Microphone</span>
+          <span id="mic-perm-badge" class="perm-badge perm-prompt">Checking...</span>
+        </div>
+        <div class="permissions-status-row">
+          <span class="permissions-device-name">Camera</span>
+          <span id="cam-perm-badge" class="perm-badge perm-prompt">Checking...</span>
+        </div>
+      </section>
+
+      <div id="perm-feedback" class="perm-feedback hidden" role="status" aria-live="polite"></div>
+
+      <div class="permissions-actions">
+        <button id="grant-both-btn" class="btn btn-primary btn-full" type="button">
+          Allow Microphone &amp; Camera
+        </button>
+        <div class="permissions-secondary-actions">
+          <button id="grant-mic-btn" class="btn btn-secondary" type="button">
+            Allow Microphone Only
+          </button>
+          <button id="close-tab-btn" class="btn btn-ghost" type="button">
+            Close Tab
+          </button>
+        </div>
+      </div>
+
+      <p class="permissions-footnote">
+        If you previously blocked access, click the site settings icon next to the browser
+        address bar, set Microphone and Camera to <strong>Allow</strong>, then click
+        Allow again.
+      </p>
+    </main>
+
+    <script src="permissions.js"></script>
+  </body>
+</html>
