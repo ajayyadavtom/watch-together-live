@@ -499,7 +499,7 @@
       return true;
     }
 
-    if (message.type === 'SET_CAPTION') {
+    if (message.type === 'SET_CAPTION' || message.type === 'RENDER_CAPTION') {
       setCaptionText(message.text || '', message.speaker || '');
       sendResponse({ ok: true });
       return false;
