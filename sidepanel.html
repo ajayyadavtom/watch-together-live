@@ -123,7 +123,43 @@
         </div>
       </section>
 
-      <section class="chat-panel" aria-label="Live room chat">
+      <section class="translation-controls">
+          <div class="control-row">
+            <label for="translate-toggle" class="control-label">Live Translate</label>
+            <input type="checkbox" id="translate-toggle" class="toggle-input" />
+          </div>
+
+          <div class="control-row">
+            <label for="source-lang-select" class="control-label">Source Language</label>
+            <select id="source-lang-select" class="text-input">
+              <option value="te-IN">Telugu (te-IN)</option>
+              <option value="kn-IN">Kannada (kn-IN)</option>
+              <option value="hi-IN">Hindi (hi-IN)</option>
+              <option value="auto">Auto Detect</option>
+            </select>
+          </div>
+
+          <div class="control-row">
+            <label for="target-lang-select" class="control-label">Subtitle Language</label>
+            <select id="target-lang-select" class="text-input">
+              <option value="tl">Tagalog</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+
+          <div class="control-row">
+            <label for="sarvam-api-key" class="control-label">Sarvam API Key</label>
+            <input
+              id="sarvam-api-key"
+              class="text-input"
+              type="password"
+              placeholder="Enter your API key"
+              autocomplete="off"
+            />
+          </div>
+        </section>
+
+       <section class="chat-panel" aria-label="Live room chat">
         <div class="chat-header">
           <h2 class="chat-title">Live Chat</h2>
           <span id="chat-hint" class="chat-hint">PeerJS DataChannel</span>

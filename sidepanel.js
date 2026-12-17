@@ -5,6 +5,7 @@
  */
 (() => {
   const STORAGE_KEY_NAME = 'wt_display_name';
+  const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
   const CONNECT_TIMEOUT_MS = 15000;
@@ -16,6 +17,11 @@
   const displayNameInput = document.getElementById('display-name-input');
   const refreshTabBtn = document.getElementById('refresh-tab-btn');
   const tabVideoStatusEl = document.getElementById('tab-video-status');
+
+  const translateToggle = document.getElementById('translate-toggle');
+  const sourceLangSelect = document.getElementById('source-lang-select');
+  const targetLangSelect = document.getElementById('target-lang-select');
+  const sarvamApiKeyInput = document.getElementById('sarvam-api-key');
 
   const alertBannerEl = document.getElementById('alert-banner');
   const alertBannerTextEl = document.getElementById('alert-banner-text');
@@ -53,6 +59,7 @@
   let copyResetTimer = null;
   let pendingGuestConn = null;
   let roomPeerNames = [];
+  let isTranslating = false;
 
   /** @type {Map<string, { conn: any, name: string, announced: boolean }>} */
   const connections = new Map();
@@ -471,6 +478,16 @@
       return;
     }
 
+    if (data.type === 'CAPTION') {
+      // Forward caption to the active tab for rendering
+      sendToActiveTab({
+        type: 'RENDER_CAPTION',
+        text: data.text,
+        original: data.original,
+      });
+      return;
+    }
+
     if (data.type === 'VIDEO_EVENT' || data.type === 'SYNC_STATE') {
       const senderName = sanitizeName(data.senderName) || (entry ? entry.name : 'Peer');
       if (role === 'host') {
@@ -835,10 +852,13 @@
 
   async function loadSavedProfile() {
     try {
-      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME]);
+      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME, STORAGE_KEY_SARVAM_API]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
         displayName = savedName;
+      }
+      if (stored[STORAGE_KEY_SARVAM_API]) {
+        sarvamApiKeyInput.value = stored[STORAGE_KEY_SARVAM_API];
       }
     } catch (_err) {
       // Fallback to generated default name.
@@ -851,6 +871,10 @@
     displayName = clean;
     displayNameInput.value = clean;
     chrome.storage.local.set({ [STORAGE_KEY_NAME]: clean }).catch(() => {});
+  }
+
+  function persistSarvamApiKey(value) {
+    chrome.storage.local.set({ [STORAGE_KEY_SARVAM_API]: value }).catch(() => {});
   }
 
   // Event Listeners
@@ -880,9 +904,82 @@
     persistDisplayName(displayNameInput.value);
   });
 
+  translateToggle.addEventListener('change', async () => {
+    isTranslating = translateToggle.checked;
+    if (isTranslating) {
+      const apiKey = sarvamApiKeyInput.value.trim();
+      if (!apiKey) {
+        showAlert('Please enter a Sarvam API key to enable live translation.');
+        translateToggle.checked = false;
+        isTranslating = false;
+        return;
+      }
+      // Trigger offscreen document for audio capture
+      const res = await chrome.runtime.sendMessage({
+        type: 'START_TRANSLATION',
+        config: {
+          sourceLang: sourceLangSelect.value,
+          targetLang: targetLangSelect.value,
+          apiKey: apiKey,
+        },
+      });
+      if (!res || !res.ok) {
+        showAlert('Failed to start translation service. Check console for details.');
+        translateToggle.checked = false;
+        isTranslating = false;
+      }
+    } else {
+      await chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' });
+    }
+  });
+
+  sourceLangSelect.addEventListener('change', async () => {
+    if (isTranslating) {
+      await chrome.runtime.sendMessage({
+        type: 'UPDATE_TRANSLATION_CONFIG',
+        config: { sourceLang: sourceLangSelect.value },
+      });
+    }
+  });
+
+  targetLangSelect.addEventListener('change', async () => {
+    if (isTranslating) {
+      await chrome.runtime.sendMessage({
+        type: 'UPDATE_TRANSLATION_CONFIG',
+        config: { targetLang: targetLangSelect.value },
+      });
+    }
+  });
+
+  sarvamApiKeyInput.addEventListener('change', () => {
+    persistSarvamApiKey(sarvamApiKeyInput.value);
+  });
+
+  sarvamApiKeyInput.addEventListener('blur', () => {
+    persistSarvamApiKey(sarvamApiKeyInput.value);
+  });
+
   // Listen for local video play/pause/seek events from active tab's content.js.
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (!message || message.type !== 'VIDEO_EVENT') {
+    if (!message || (message.type !== 'VIDEO_EVENT' && message.type !== 'TRANSLATION_CAPTION')) {
+      return false;
+    }
+
+    if (message.type === 'TRANSLATION_CAPTION') {
+      // Broadcast the translated caption to all peers in the room
+      if (getOpenConnections().length > 0) {
+        broadcastToPeers({
+          type: 'CAPTION',
+          text: message.text,
+          original: message.original,
+        });
+      }
+      // Also render it locally
+      sendToActiveTab({
+        type: 'RENDER_CAPTION',
+        text: message.text,
+        original: message.original,
+      });
       return false;
     }
 
