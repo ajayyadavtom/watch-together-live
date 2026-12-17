@@ -2348,7 +2348,21 @@
 
   // Event Listeners
   hideDrawerBtn.addEventListener('click', () => {
-    postToParentDrawer({ type: 'HIDE_DRAWER' });
+    if (isEmbeddedInDrawer) {
+      postToParentDrawer({ type: 'HIDE_DRAWER' });
+      try {
+        chrome.runtime.sendMessage({ type: 'HIDE_DRAWER' }).catch(() => {});
+      } catch (_err) {
+        // Ignore runtime fallback errors.
+      }
+      return;
+    }
+    // If opened inside Chrome's native sidePanel, close it cleanly.
+    try {
+      window.close();
+    } catch (_err) {
+      // Ignore close errors.
+    }
   });
 
   toggleToolsBtn.addEventListener('click', () => {
