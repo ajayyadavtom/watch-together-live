@@ -779,7 +779,7 @@
       callStatusTextEl.classList.add(hasConnectedStream ? 'is-live' : 'is-ringing');
       return;
     } else {
-      callStatusTextEl.textContent = 'Idle';
+      callStatusTextEl.textContent = getOpenConnections().length > 0 ? 'Ready' : 'Join a room to call';
     }
 
     if (tone === 'live') {
@@ -807,10 +807,10 @@
     } else {
       callToggleBtn.textContent = 'Start Call';
       callToggleBtn.className = 'btn btn-primary btn-sm call-toggle-btn';
-      callToggleBtn.disabled = isCallTransitioning || !hasOpenPeers;
+      callToggleBtn.disabled = isCallTransitioning;
       callToggleBtn.title = hasOpenPeers
         ? 'Start P2P voice & video call with connected peer'
-        : 'Connect with a peer to start a call';
+        : 'Connect with a peer in a room to start a call';
     }
 
     muteMicBtn.disabled = !isCallActive || !hasAudioTrack;

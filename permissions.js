@@ -247,7 +247,17 @@
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('auto') === '1') {
-      requestPermissions({ includeVideo: true });
+      if (document.visibilityState === 'hidden') {
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') {
+            document.removeEventListener('visibilitychange', onVisible);
+            requestPermissions({ includeVideo: true });
+          }
+        };
+        document.addEventListener('visibilitychange', onVisible);
+      } else {
+        requestPermissions({ includeVideo: true });
+      }
     }
   }
 
