@@ -4,7 +4,6 @@
   "version": "0.2.0",
   "description": "Watch videos, embedded players, Netflix, and music in sync with friends over PeerJS DataChannels with live chat, calls, and translated captions.",
   "permissions": [
-    "sidePanel",
     "activeTab",
     "tabs",
     "tabCapture",
@@ -17,10 +16,7 @@
     "wss://api.sarvam.ai/*"
   ],
   "action": {
-    "default_title": "Open WatchTogether Live"
-  },
-  "side_panel": {
-    "default_path": "sidepanel.html"
+    "default_title": "Toggle WatchTogether Live"
   },
   "background": {
     "service_worker": "background.js"

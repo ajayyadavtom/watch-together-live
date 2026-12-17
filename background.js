@@ -12,11 +12,6 @@ const pendingStateQueries = new Map();
 const pendingCommandRequests = new Map();
 
 function configureExtensionEnvironment() {
-  if (chrome.sidePanel?.setPanelBehavior) {
-    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((error) => {
-      console.error('[WatchTogether] Failed to set sidePanel behavior:', error);
-    });
-  }
   if (chrome.storage?.session?.setAccessLevel) {
     chrome.storage.session
       .setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })
@@ -460,7 +455,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'HIDE_DRAWER' || message.type === 'OPEN_DRAWER') {
+  if (message.type === 'HIDE_DRAWER' || message.type === 'WT_CLOSE_DRAWER' || message.type === 'OPEN_DRAWER' || message.type === 'TOGGLE_DRAWER') {
     const tabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
     if (tabId !== null) {
       chrome.tabs.sendMessage(tabId, { type: message.type }, { frameId: 0 }).catch(() => {});

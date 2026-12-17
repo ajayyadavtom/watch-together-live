@@ -564,8 +564,9 @@ body {
   gap: 8px;
   padding: 8px;
   border-top: 1px solid var(--border-subtle);
-  max-height: 44vh;
+  max-height: clamp(130px, 34vh, 250px);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .tools-body::-webkit-scrollbar {
@@ -995,7 +996,7 @@ body {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 0;
+  min-height: 120px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

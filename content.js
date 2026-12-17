@@ -35,10 +35,12 @@
   const CAPTION_STYLE_ID = 'wt-live-captions-style';
   const OVERLAY_STYLE_ID = 'wt-overlay-styles';
   const EMOJI_LAYER_ID = 'wt-emoji-layer';
+  const DRAWER_HOST_ID = 'wt-drawer-host';
   const DRAWER_CONTAINER_ID = 'wt-drawer-container';
   const DRAWER_IFRAME_ID = 'wt-drawer-iframe';
-  const DRAWER_EDGE_TAB_ID = 'wt-drawer-edge-tab';
+  const GHOST_TAB_ID = 'wt-ghost-tab';
   const UNREAD_BADGE_ID = 'wt-unread-badge';
+  const GHOST_TOP_STORAGE_KEY = 'wt_ghost_top_ratio';
   const NETFLIX_CONTENT_SOURCE = 'wt-content-netflix';
   const NETFLIX_BRIDGE_SOURCE = 'wt-netflix-bridge';
 
@@ -54,13 +56,17 @@
   let repositionRaf = null;
   let captionMode = 'container'; // 'container' | 'viewport'
 
+  let drawerHost = null;
   let drawerContainer = null;
   let drawerIframe = null;
-  let drawerEdgeTab = null;
+  let ghostTab = null;
   let unreadBadgeEl = null;
   let isDrawerCollapsed = true;
   let unreadCount = 0;
   let myTabId = null;
+  let ghostTopRatio = 0.5;
+  let suppressNextGhostClick = false;
+  let hasActiveSessionRoom = false;
 
   let lastObservedHref = window.location.href;
   let lastNotifiedUrl = window.location.href;
@@ -815,6 +821,9 @@
     }
 
     syncSpotifyFallbackObserver();
+    if (IS_TOP_FRAME) {
+      maybeAutoMountGhostTab();
+    }
     return activeMedia;
   }
 
@@ -825,6 +834,9 @@
     scanTimer = setTimeout(() => {
       scanTimer = null;
       attachToBestMedia();
+      if (IS_TOP_FRAME) {
+        maybeAutoMountGhostTab();
+      }
     }, 250);
   }
 
@@ -1006,20 +1018,35 @@
         animation: wtFloatUp 2.2s cubic-bezier(0.22, 1, 0.36, 1) both;
       }
 
-      #${DRAWER_CONTAINER_ID} {
+      #${DRAWER_HOST_ID} {
+        all: initial;
         position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 0;
+        height: 100%;
+        overflow: visible;
+        z-index: 2147483646;
+        pointer-events: none;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      }
+
+      #${DRAWER_CONTAINER_ID} {
+        position: absolute;
         top: 0;
         right: 0;
         width: 340px;
         max-width: 100vw;
-        height: 100vh;
-        z-index: 2147483646;
+        height: 100%;
+        z-index: 2;
         transform: translateX(0);
         transition: transform 0.25s ease;
         background: #0b0e14;
         border-left: 1px solid rgba(255, 255, 255, 0.12);
         box-shadow: -8px 0 28px rgba(0, 0, 0, 0.5);
         box-sizing: border-box;
+        pointer-events: auto;
       }
 
       #${DRAWER_CONTAINER_ID}.wt-drawer-collapsed {
@@ -1037,55 +1064,91 @@
         color-scheme: dark;
       }
 
-      #${DRAWER_EDGE_TAB_ID} {
+      #${GHOST_TAB_ID} {
         all: initial;
-        position: fixed;
+        position: absolute;
         top: 50%;
-        right: 10px;
+        right: 0;
         transform: translateY(-50%);
-        z-index: 2147483646;
-        width: 34px;
-        height: 34px;
+        z-index: 3;
+        width: 14px;
+        height: 64px;
         padding: 0;
+        margin: 0;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        border-radius: 999px;
-        background: rgba(15, 20, 31, 0.86);
+        border-radius: 10px 0 0 10px;
+        background: rgba(15, 20, 31, 0.78);
         backdrop-filter: blur(8px);
         -webkit-backdrop-filter: blur(8px);
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+        border: 1px solid rgba(167, 139, 250, 0.28);
+        border-right: none;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
         color: #f8fafc;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        cursor: pointer;
+        cursor: grab;
+        pointer-events: auto;
         user-select: none;
-        opacity: 0.84;
-        transition: background 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
+        touch-action: none;
+        opacity: 0.14;
+        transition: width 0.2s ease, opacity 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
         box-sizing: border-box;
       }
 
-      #${DRAWER_EDGE_TAB_ID}:hover {
-        background: rgba(30, 39, 58, 0.98);
-        opacity: 1;
-        transform: translateY(-50%) scale(1.06);
+      /* Invisible 16px left hover zone (avoids stretching the 14px visible pill) */
+      #${GHOST_TAB_ID}::before {
+        content: "";
+        position: absolute;
+        top: -4px;
+        bottom: -4px;
+        right: 100%;
+        width: 16px;
+        background: transparent;
+        pointer-events: auto;
       }
 
-      #${DRAWER_EDGE_TAB_ID}.wt-edge-hidden {
+      #${GHOST_TAB_ID}:hover,
+      #${GHOST_TAB_ID}:focus-visible,
+      #${GHOST_TAB_ID}.wt-ghost-dragging {
+        width: 28px;
+        opacity: 0.95;
+        background: rgba(24, 29, 49, 0.92);
+        border-color: rgba(167, 139, 250, 0.72);
+        box-shadow: -4px 0 18px rgba(139, 92, 246, 0.45), 0 4px 14px rgba(0, 0, 0, 0.45);
+      }
+
+      #${GHOST_TAB_ID}.wt-ghost-dragging {
+        cursor: grabbing;
+        transition: width 0.15s ease, opacity 0.15s ease;
+      }
+
+      #${GHOST_TAB_ID}.wt-ghost-has-unread {
+        opacity: 0.9;
+        border-color: rgba(167, 139, 250, 0.54);
+        box-shadow: -2px 0 14px rgba(139, 92, 246, 0.35);
+      }
+
+      #${GHOST_TAB_ID}.wt-ghost-has-unread:hover {
+        opacity: 0.95;
+      }
+
+      #${GHOST_TAB_ID}.wt-edge-hidden {
         display: none;
       }
 
-      #${DRAWER_EDGE_TAB_ID} .wt-edge-icon {
-        width: 16px;
-        height: 16px;
-        display: block;
+      #${GHOST_TAB_ID} .wt-ghost-chevron {
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
         color: #f1f5f9;
+        pointer-events: none;
       }
 
       #${UNREAD_BADGE_ID} {
         position: absolute;
-        top: -5px;
-        left: -5px;
+        top: -6px;
+        left: -8px;
         min-width: 17px;
         height: 17px;
         padding: 0 4px;
@@ -1097,8 +1160,9 @@
         font-weight: 700;
         line-height: 17px;
         text-align: center;
-        box-shadow: 0 2px 8px rgba(239, 68, 68, 0.6);
+        box-shadow: 0 2px 8px rgba(239, 68, 68, 0.7);
         box-sizing: border-box;
+        pointer-events: none;
       }
 
       #${UNREAD_BADGE_ID}.wt-badge-hidden {
@@ -1108,15 +1172,16 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  function getEmojiMountTarget() {
+  function getFullscreenTarget() {
     const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
     if (fsEl && fsEl.tagName !== 'VIDEO') {
       return fsEl;
     }
-    if (fsEl && fsEl.parentElement) {
-      return fsEl.parentElement;
-    }
     return document.body || document.documentElement;
+  }
+
+  function getEmojiMountTarget() {
+    return getFullscreenTarget();
   }
 
   function ensureEmojiLayer() {
@@ -1215,6 +1280,9 @@
   }
 
   function updateUnreadBadgeUI() {
+    if (ghostTab) {
+      ghostTab.classList.toggle('wt-ghost-has-unread', unreadCount > 0);
+    }
     if (!unreadBadgeEl) {
       return;
     }
@@ -1225,6 +1293,38 @@
     }
     unreadBadgeEl.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
     unreadBadgeEl.classList.remove('wt-badge-hidden');
+  }
+
+  function getClampedGhostTopPx(targetPx) {
+    const viewportHeight = Math.max(160, window.innerHeight || 720);
+    const minPx = 38;
+    const maxPx = Math.max(minPx, viewportHeight - 38);
+    return Math.round(Math.max(minPx, Math.min(maxPx, targetPx)));
+  }
+
+  function applyGhostTabPosition() {
+    if (!IS_TOP_FRAME || !ghostTab) {
+      return;
+    }
+    const viewportHeight = Math.max(160, window.innerHeight || 720);
+    const topPx = getClampedGhostTopPx(ghostTopRatio * viewportHeight);
+    ghostTab.style.setProperty('top', `${topPx}px`, 'important');
+  }
+
+  async function loadGhostTabPosition() {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
+    try {
+      const stored = await chrome.storage.local.get([GHOST_TOP_STORAGE_KEY]);
+      const ratio = Number(stored?.[GHOST_TOP_STORAGE_KEY]);
+      if (Number.isFinite(ratio) && ratio >= 0.05 && ratio <= 0.95) {
+        ghostTopRatio = ratio;
+        applyGhostTabPosition();
+      }
+    } catch (_err) {
+      // Ignore storage access failures on restricted pages.
+    }
   }
 
   async function persistDrawerOpenState(drawerOpen) {
@@ -1255,15 +1355,18 @@
     if (!IS_TOP_FRAME) {
       return;
     }
-    isDrawerCollapsed = Boolean(collapsed);
-    if (drawerContainer && drawerEdgeTab) {
+    const nextCollapsed = Boolean(collapsed);
+    const changed = isDrawerCollapsed !== nextCollapsed;
+    isDrawerCollapsed = nextCollapsed;
+    if (drawerContainer && ghostTab) {
       if (isDrawerCollapsed) {
         drawerContainer.classList.add('wt-drawer-collapsed');
         drawerContainer.style.setProperty('transform', 'translateX(calc(100% + 40px))', 'important');
         drawerContainer.style.setProperty('box-shadow', 'none', 'important');
         drawerContainer.style.setProperty('pointer-events', 'none', 'important');
-        drawerEdgeTab.classList.remove('wt-edge-hidden');
-        drawerEdgeTab.style.setProperty('display', 'inline-flex', 'important');
+        ghostTab.classList.remove('wt-edge-hidden');
+        ghostTab.style.setProperty('display', 'inline-flex', 'important');
+        applyGhostTabPosition();
       } else {
         unreadCount = 0;
         updateUnreadBadgeUI();
@@ -1271,11 +1374,11 @@
         drawerContainer.style.setProperty('transform', 'translateX(0)', 'important');
         drawerContainer.style.setProperty('box-shadow', '-8px 0 28px rgba(0, 0, 0, 0.5)', 'important');
         drawerContainer.style.setProperty('pointer-events', 'auto', 'important');
-        drawerEdgeTab.classList.add('wt-edge-hidden');
-        drawerEdgeTab.style.setProperty('display', 'none', 'important');
+        ghostTab.classList.add('wt-edge-hidden');
+        ghostTab.style.setProperty('display', 'none', 'important');
       }
     }
-    if (persist) {
+    if (persist && changed) {
       persistDrawerOpenState(!isDrawerCollapsed);
     }
     postMessageToIframe({
@@ -1285,20 +1388,146 @@
     });
   }
 
-  function createEdgeTabIcon() {
-    const svgNS = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(svgNS, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '2');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    svg.setAttribute('class', 'wt-edge-icon');
-    const path = document.createElementNS(svgNS, 'path');
-    path.setAttribute('d', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z');
-    svg.appendChild(path);
-    return svg;
+  function attachGhostTabInteractions(tabEl) {
+    let activeDrag = null;
+
+    const handleMove = (clientY) => {
+      if (!activeDrag || !Number.isFinite(clientY)) {
+        return;
+      }
+      const deltaY = clientY - activeDrag.startY;
+      if (!activeDrag.didDrag && Math.abs(deltaY) <= 4) {
+        return;
+      }
+      activeDrag.didDrag = true;
+      tabEl.classList.add('wt-ghost-dragging');
+      const viewportHeight = Math.max(160, window.innerHeight || 720);
+      const nextTopPx = getClampedGhostTopPx(activeDrag.startTopPx + deltaY);
+      ghostTopRatio = Math.max(0.06, Math.min(0.94, nextTopPx / viewportHeight));
+      tabEl.style.setProperty('top', `${nextTopPx}px`, 'important');
+    };
+
+    const endDrag = () => {
+      if (!activeDrag) {
+        return;
+      }
+      const wasDragged = activeDrag.didDrag;
+      activeDrag = null;
+      tabEl.classList.remove('wt-ghost-dragging');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+
+      if (wasDragged) {
+        suppressNextGhostClick = true;
+        setTimeout(() => {
+          suppressNextGhostClick = false;
+        }, 60);
+        try {
+          chrome.storage.local.set({ [GHOST_TOP_STORAGE_KEY]: ghostTopRatio }).catch(() => {});
+        } catch (_err) {
+          // Ignore storage persistence errors.
+        }
+      }
+    };
+
+    const onPointerMove = (evt) => {
+      handleMove(evt.clientY);
+    };
+
+    const onPointerUp = () => {
+      endDrag();
+    };
+
+    const onPointerCancel = () => {
+      endDrag();
+    };
+
+    tabEl.addEventListener('pointerdown', (evt) => {
+      if (evt.button !== undefined && evt.button !== 0) {
+        return;
+      }
+      const viewportHeight = Math.max(160, window.innerHeight || 720);
+      activeDrag = {
+        startY: evt.clientY,
+        startTopPx: getClampedGhostTopPx(ghostTopRatio * viewportHeight),
+        didDrag: false,
+      };
+      if (typeof tabEl.setPointerCapture === 'function' && evt.pointerId !== undefined) {
+        try {
+          tabEl.setPointerCapture(evt.pointerId);
+        } catch (_err) {
+          // Ignore pointer capture errors.
+        }
+      }
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+    });
+
+    tabEl.addEventListener('click', () => {
+      if (suppressNextGhostClick) {
+        suppressNextGhostClick = false;
+        return;
+      }
+      setDrawerCollapsed(false, { persist: true });
+    });
+  }
+
+  function hasPageMediaForGhost() {
+    if (findTargetMedia()) {
+      return true;
+    }
+    if (isSpotifyHost() && getSpotifyPlayPauseButton()) {
+      return true;
+    }
+    const mediaEls = collectMediaElements(document.documentElement || document);
+    for (const el of mediaEls) {
+      if (el.tagName === 'VIDEO') {
+        if (hasMediaSource(el)) {
+          return true;
+        }
+        try {
+          const rect = el.getBoundingClientRect();
+          if (rect.width >= 80 && rect.height >= 45) {
+            return true;
+          }
+        } catch (_err) {
+          // Ignore layout errors.
+        }
+      } else if (el.tagName === 'AUDIO' && hasMediaSource(el)) {
+        const duration = Number.isFinite(el.duration) ? el.duration : 0;
+        if (el.duration === Infinity || duration === 0 || duration > 5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function maybeAutoMountGhostTab() {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
+    if (drawerHost && document.contains(drawerHost)) {
+      return;
+    }
+    if (hasActiveSessionRoom || hasPageMediaForGhost()) {
+      ensureDrawer();
+    }
+  }
+
+  function removeStaleElementsById(id, keepEl) {
+    const matches = document.querySelectorAll ? document.querySelectorAll(`#${id}`) : [];
+    for (const el of matches) {
+      if (el !== keepEl) {
+        el.remove();
+      }
+    }
+    const byId = document.getElementById(id);
+    if (byId && byId !== keepEl) {
+      byId.remove();
+    }
   }
 
   function ensureDrawer() {
@@ -1306,29 +1535,22 @@
       return null;
     }
     ensureOverlayStyles();
-    const mountTarget = document.documentElement || document.body;
+    const mountTarget = getFullscreenTarget();
     if (!mountTarget) {
       return null;
     }
 
-    if (!drawerContainer || !document.contains(drawerContainer)) {
-      const existingContainers = document.querySelectorAll
-        ? document.querySelectorAll(`#${DRAWER_CONTAINER_ID}`)
-        : [];
-      for (const stale of existingContainers) {
-        stale.remove();
-      }
-      const existingContainerById = document.getElementById(DRAWER_CONTAINER_ID);
-      if (existingContainerById) {
-        existingContainerById.remove();
-      }
+    if (!drawerHost || !document.contains(drawerHost)) {
+      removeStaleElementsById(DRAWER_HOST_ID, null);
+      removeStaleElementsById(DRAWER_CONTAINER_ID, null);
+      removeStaleElementsById(GHOST_TAB_ID, null);
+
+      drawerHost = document.createElement('div');
+      drawerHost.id = DRAWER_HOST_ID;
 
       drawerContainer = document.createElement('div');
       drawerContainer.id = DRAWER_CONTAINER_ID;
       drawerContainer.className = 'wt-drawer-collapsed';
-      drawerContainer.style.setProperty('transform', 'translateX(calc(100% + 40px))', 'important');
-      drawerContainer.style.setProperty('box-shadow', 'none', 'important');
-      drawerContainer.style.setProperty('pointer-events', 'none', 'important');
 
       drawerIframe = document.createElement('iframe');
       drawerIframe.id = DRAWER_IFRAME_ID;
@@ -1337,40 +1559,34 @@
       drawerIframe.setAttribute('title', 'WatchTogether Live');
 
       drawerContainer.appendChild(drawerIframe);
-      mountTarget.appendChild(drawerContainer);
-    }
 
-    if (!drawerEdgeTab || !document.contains(drawerEdgeTab)) {
-      const existingTabs = document.querySelectorAll
-        ? document.querySelectorAll(`#${DRAWER_EDGE_TAB_ID}`)
-        : [];
-      for (const staleTab of existingTabs) {
-        staleTab.remove();
-      }
-      const existingTabById = document.getElementById(DRAWER_EDGE_TAB_ID);
-      if (existingTabById) {
-        existingTabById.remove();
-      }
+      ghostTab = document.createElement('button');
+      ghostTab.id = GHOST_TAB_ID;
+      ghostTab.type = 'button';
+      ghostTab.title = 'Open WatchTogether Live (Alt+W) · Drag vertically';
+      ghostTab.setAttribute('aria-label', 'Open WatchTogether Live drawer');
 
-      drawerEdgeTab = document.createElement('button');
-      drawerEdgeTab.id = DRAWER_EDGE_TAB_ID;
-      drawerEdgeTab.type = 'button';
-      drawerEdgeTab.className = 'wt-edge-hidden';
-      drawerEdgeTab.title = 'Open WatchTogether Live';
-      drawerEdgeTab.setAttribute('aria-label', 'Open WatchTogether Live drawer');
+      const chevron = document.createElement('span');
+      chevron.className = 'wt-ghost-chevron';
+      chevron.textContent = '❮';
 
       unreadBadgeEl = document.createElement('span');
       unreadBadgeEl.id = UNREAD_BADGE_ID;
       unreadBadgeEl.className = 'wt-badge-hidden';
 
-      drawerEdgeTab.appendChild(createEdgeTabIcon());
-      drawerEdgeTab.appendChild(unreadBadgeEl);
+      ghostTab.appendChild(chevron);
+      ghostTab.appendChild(unreadBadgeEl);
+      attachGhostTabInteractions(ghostTab);
 
-      drawerEdgeTab.addEventListener('click', () => {
-        setDrawerCollapsed(false, { persist: true });
-      });
+      drawerHost.appendChild(drawerContainer);
+      drawerHost.appendChild(ghostTab);
+      mountTarget.appendChild(drawerHost);
 
-      mountTarget.appendChild(drawerEdgeTab);
+      setDrawerCollapsed(isDrawerCollapsed, { persist: false });
+      updateUnreadBadgeUI();
+    } else if (drawerHost.parentElement !== mountTarget) {
+      mountTarget.appendChild(drawerHost);
+      applyGhostTabPosition();
     }
 
     return drawerContainer;
@@ -1380,7 +1596,7 @@
     if (!IS_TOP_FRAME) {
       return;
     }
-    if (!drawerContainer || !document.contains(drawerContainer)) {
+    if (!drawerHost || !document.contains(drawerHost)) {
       ensureDrawer();
       setDrawerCollapsed(false, { persist: true });
       return;
@@ -1403,12 +1619,16 @@
         (typeof myTabId === 'number' && session.sessionTabId === myTabId);
 
       if (!isOwningTab) {
+        maybeAutoMountGhostTab();
         return;
       }
 
-      if (session.drawerOpen || (session.roomId && session.role)) {
+      hasActiveSessionRoom = Boolean(session.roomId && session.role);
+      if (session.drawerOpen || hasActiveSessionRoom) {
         ensureDrawer();
         setDrawerCollapsed(!session.drawerOpen, { persist: false });
+      } else {
+        maybeAutoMountGhostTab();
       }
     } catch (_err) {
       // Ignore transient startup messaging failure.
@@ -1513,7 +1733,9 @@
     if (!IS_TOP_FRAME || event.origin !== EXTENSION_ORIGIN) {
       return;
     }
-    if (data.source !== 'wt-drawer-iframe') {
+    const isDirectClose = data.type === 'WT_CLOSE_DRAWER';
+    const isDirectToggle = data.type === 'WT_TOGGLE_DRAWER';
+    if (data.source !== 'wt-drawer-iframe' && !isDirectClose && !isDirectToggle) {
       return;
     }
 
@@ -1526,7 +1748,7 @@
       return;
     }
 
-    if (data.type === 'HIDE_DRAWER') {
+    if (data.type === 'WT_CLOSE_DRAWER' || data.type === 'HIDE_DRAWER') {
       setDrawerCollapsed(true, { persist: true });
       return;
     }
@@ -1536,7 +1758,15 @@
       return;
     }
 
+    if (data.type === 'WT_TOGGLE_DRAWER' || data.type === 'TOGGLE_DRAWER') {
+      toggleDrawer();
+      return;
+    }
+
     if (data.type === 'CHAT_RECEIVED') {
+      if (!drawerHost || !document.contains(drawerHost)) {
+        ensureDrawer();
+      }
       if (isDrawerCollapsed) {
         unreadCount += 1;
         updateUnreadBadgeUI();
@@ -1644,7 +1874,7 @@
       return false;
     }
 
-    if (message.type === 'HIDE_DRAWER') {
+    if (message.type === 'WT_CLOSE_DRAWER' || message.type === 'HIDE_DRAWER') {
       if (drawerContainer) {
         setDrawerCollapsed(true, { persist: true });
       }
@@ -1653,7 +1883,7 @@
     }
 
     if (message.type === 'OPEN_DRAWER') {
-      if (!drawerContainer || !document.contains(drawerContainer)) {
+      if (!drawerHost || !document.contains(drawerHost)) {
         ensureDrawer();
       }
       setDrawerCollapsed(false, { persist: true });
@@ -1762,13 +1992,37 @@
   if (IS_TOP_FRAME) {
     ensureOverlayStyles();
     ensureEmojiLayer();
+    loadGhostTabPosition();
+    maybeAutoMountGhostTab();
     restoreSessionDrawerState();
 
     function handleFullscreenChange() {
+      const fsTarget = getFullscreenTarget();
+      if (drawerHost && fsTarget && drawerHost.parentElement !== fsTarget) {
+        fsTarget.appendChild(drawerHost);
+        applyGhostTabPosition();
+      } else if (!drawerHost && (hasActiveSessionRoom || hasPageMediaForGhost() || !isDrawerCollapsed)) {
+        ensureDrawer();
+      } else {
+        applyGhostTabPosition();
+      }
       ensureEmojiLayer();
       ensureCaptionBox(activeMedia);
       scheduleViewportReposition();
     }
+
+    window.addEventListener('keydown', (event) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.code === 'KeyW' || String(event.key || '').toLowerCase() === 'w')
+      ) {
+        event.preventDefault();
+        toggleDrawer();
+      }
+    });
 
     window.addEventListener('yt-navigate-finish', handlePageNavigation);
     window.addEventListener('popstate', handlePageNavigation);
@@ -1778,7 +2032,14 @@
         setTimeout(handlePageNavigation, 80);
       });
     }
-    window.addEventListener('resize', scheduleViewportReposition, { passive: true });
+    window.addEventListener(
+      'resize',
+      () => {
+        applyGhostTabPosition();
+        scheduleViewportReposition();
+      },
+      { passive: true }
+    );
     window.addEventListener('scroll', scheduleViewportReposition, { passive: true });
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);

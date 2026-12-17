@@ -2661,19 +2661,36 @@
   // Event Listeners
   hideDrawerBtn.addEventListener('click', () => {
     if (isEmbeddedInDrawer) {
-      postToParentDrawer({ type: 'HIDE_DRAWER' });
       try {
-        chrome.runtime.sendMessage({ type: 'HIDE_DRAWER' }).catch(() => {});
+        window.parent.postMessage({ type: 'WT_CLOSE_DRAWER' }, '*');
+      } catch (_err) {
+        // Ignore postMessage errors.
+      }
+      try {
+        chrome.runtime.sendMessage({ type: 'WT_CLOSE_DRAWER' }).catch(() => {});
       } catch (_err) {
         // Ignore runtime fallback errors.
       }
       return;
     }
-    // If opened inside Chrome's native sidePanel, close it cleanly.
     try {
       window.close();
     } catch (_err) {
       // Ignore close errors.
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (
+      isEmbeddedInDrawer &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.code === 'KeyW' || String(event.key || '').toLowerCase() === 'w')
+    ) {
+      event.preventDefault();
+      postToParentDrawer({ type: 'WT_TOGGLE_DRAWER' });
     }
   });
 
