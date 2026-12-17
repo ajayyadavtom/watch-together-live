@@ -6,6 +6,26 @@
  */
 
 const OFFSCREEN_PATH = 'offscreen.html';
+const ACTIVE_TAB_HINT =
+  "Click the extension icon in Chrome's toolbar once on this video tab, then toggle Live Translate ON again.";
+
+function describeTabCaptureError(message) {
+  const normalized = String(message || '').toLowerCase();
+  // Chrome rejects getMediaStreamId when activeTab was not invoked on the
+  // target tab (e.g. the panel was opened without clicking the toolbar icon
+  // on that page, or the user navigated since).
+  if (
+    normalized.includes('invoke') ||
+    normalized.includes('invoked') ||
+    normalized.includes('active tab') ||
+    normalized.includes('activetab') ||
+    normalized.includes('user gesture') ||
+    normalized.includes('cannot access')
+  ) {
+    return ACTIVE_TAB_HINT;
+  }
+  return message || 'Tab capture failed.';
+}
 
 function configureSidePanelBehavior() {
   if (!chrome.sidePanel || !chrome.sidePanel.setPanelBehavior) {
@@ -102,7 +122,12 @@ function sendMessageToOffscreen(payload) {
 
 async function handleLiveTranslateStart(message) {
   await ensureOffscreenDocument();
-  const streamId = await getTabCaptureStreamId(message.tabId);
+  let streamId;
+  try {
+    streamId = await getTabCaptureStreamId(message.tabId);
+  } catch (err) {
+    throw new Error(describeTabCaptureError(err && err.message ? err.message : ''));
+  }
   return sendMessageToOffscreen({
     type: 'START_CAPTURE',
     streamId,

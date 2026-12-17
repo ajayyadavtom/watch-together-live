@@ -11,18 +11,20 @@
  * forwards them to content.js (#wt-live-captions) and over PeerJS.
  */
 
-const SARVAM_WS_URL = 'wss://api.sarvam.ai/speech-to-text/ws';
-const SARVAM_CHAT_URL = 'https://api.sarvam.ai/chat/completions';
+const SARVAM_WS_URL = 'wss://api.sarvam.ai/speech-to-text-realtime/ws';
+const SARVAM_CHAT_URL = 'https://api.sarvam.ai/v2/chat/completions';
 const SARVAM_STT_MODEL = 'saaras:v4';
-const SARVAM_CHAT_MODEL = 'sarvam-105b';
+const SARVAM_CHAT_MODEL = 'gemma4';
 const STORAGE_KEY_API = 'wt_sarvam_api_key';
 const TARGET_SAMPLE_RATE = 16000;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const MAX_QUEUED_TRANSLATIONS = 2;
 
-const SUBTITLE_LANGUAGE_PROMPTS = {
-  tagalog: 'natural, casual Tagalog (Filipino)',
-  english: 'natural English',
+const SPOKEN_LANGUAGE_LABELS = {
+  'te-IN': 'Telugu',
+  'kn-IN': 'Kannada',
+  'hi-IN': 'Hindi',
+  unknown: 'auto-detected speech',
 };
 
 // Capture graph nodes.
@@ -69,6 +71,11 @@ function reportStatus(state, message) {
   sendRuntimeMessage({ type: 'LIVE_TRANSLATE_STATUS', state, message: message || '' });
 }
 
+function listeningStatusText() {
+  const label = SPOKEN_LANGUAGE_LABELS[languageCode] || languageCode || 'auto-detected speech';
+  return `Listening (${label})…`;
+}
+
 /* ── Sarvam WebSocket ─────────────────────────────────────────────────── */
 
 function buildSocketUrl() {
@@ -76,11 +83,8 @@ function buildSocketUrl() {
     model: SARVAM_STT_MODEL,
     language_code: languageCode || 'unknown',
     mode: 'translate',
-    // Browsers cannot set custom headers on WebSocket connections, so the
-    // subscription key is passed in the query string. Both spellings are
-    // included for compatibility with Sarvam gateway variants.
-    'api-subscription-key': apiKey,
-    api_key: apiKey,
+    sample_rate: String(TARGET_SAMPLE_RATE),
+    encoding: 'linear16',
   });
   return `${SARVAM_WS_URL}?${params.toString()}`;
 }
@@ -118,7 +122,9 @@ function connectSocket() {
   reportStatus('connecting', 'Connecting to Sarvam…');
 
   try {
-    socket = new WebSocket(buildSocketUrl());
+    // The API key is passed as a WebSocket subprotocol
+    // ("api-subscription-key.<key>") — never in query params or headers.
+    socket = new WebSocket(buildSocketUrl(), [`api-subscription-key.${apiKey.trim()}`]);
   } catch (err) {
     reportStatus('error', `Could not open Sarvam stream: ${err && err.message ? err.message : 'unknown error'}`);
     return;
@@ -127,7 +133,7 @@ function connectSocket() {
   socket.onopen = () => {
     socketOpen = true;
     reconnectAttempts = 0;
-    reportStatus('listening', 'Listening to tab audio…');
+    reportStatus('listening', listeningStatusText());
   };
 
   socket.onmessage = (event) => {
@@ -209,6 +215,7 @@ function handleServerMessage(raw) {
       node.final ||
       obj.is_final ||
       obj.type === 'final' ||
+      obj.event === 'transcript.final' ||
       obj.event === 'TRANSCRIPT_COMPLETED' ||
       obj.event === 'transcript_completed'
   );
@@ -239,7 +246,7 @@ function queueTranslation(text) {
     .finally(() => {
       pendingTranslations = Math.max(0, pendingTranslations - 1);
       if (isCapturing() && pendingTranslations === 0 && socketOpen) {
-        reportStatus('listening', 'Listening to tab audio…');
+        reportStatus('listening', listeningStatusText());
       }
     });
 }
@@ -249,7 +256,17 @@ async function translateSubtitle(text) {
     throw new Error('Missing Sarvam API key.');
   }
 
-  const targetLanguage = SUBTITLE_LANGUAGE_PROMPTS[subtitleLang] || SUBTITLE_LANGUAGE_PROMPTS.tagalog;
+  // saaras:v4 in mode=translate already emits English text. When English
+  // subtitles are selected, skip the LLM call and display it directly.
+  if (subtitleLang === 'english') {
+    sendRuntimeMessage({
+      type: 'LIVE_CAPTION_RESULT',
+      text,
+      original: text,
+      subtitleLang,
+    });
+    return;
+  }
 
   let response;
   try {
@@ -257,8 +274,7 @@ async function translateSubtitle(text) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        'api-subscription-key': apiKey,
+        'api-subscription-key': apiKey.trim(),
       },
       body: JSON.stringify({
         model: SARVAM_CHAT_MODEL,
@@ -266,10 +282,8 @@ async function translateSubtitle(text) {
           {
             role: 'system',
             content:
-              `You write subtitles for a movie. Translate the user's line into ${targetLanguage}. ` +
-              'Keep the tone conversational and natural, like a fan-sub. ' +
-              'Reply with ONLY the translated subtitle text — no quotes, no notes, no explanations. ' +
-              'Keep it short enough to read as a subtitle.',
+              'Translate the subtitle into short, natural, casual Tagalog. ' +
+              'Return only the translated text.',
           },
           {
             role: 'user',
@@ -358,7 +372,7 @@ function handleWorkletMessage(event) {
 async function startCapture(config) {
   if (isCapturing()) {
     await applyConfig(config);
-    reportStatus('listening', 'Already capturing tab audio.');
+    reportStatus('listening', listeningStatusText());
     return { ok: true };
   }
 
@@ -437,7 +451,7 @@ async function startCapture(config) {
   }
 
   connectSocket();
-  reportStatus('listening', 'Listening to tab audio…');
+  reportStatus('connecting', 'Connecting to Sarvam…');
   return { ok: true };
 }
 

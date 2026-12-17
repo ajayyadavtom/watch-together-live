@@ -19,7 +19,7 @@ All project files live at the root of the extension directory:
 - `peerjs.min.js` — Locally bundled PeerJS library (`1.5.5`, UMD build exposing `window.Peer`).
 
 ### Phase 3 (Implemented)
-- `offscreen.html` / `offscreen.js` — MV3 Offscreen Document capturing tab audio via the `tabCapture` streamId, routing it to `AudioContext.destination` (movie stays audible), streaming 16kHz mono `linear16` PCM (~100ms chunks, base64) to the Sarvam realtime WebSocket (`saaras:v4`, `mode=translate`), and translating final transcripts into subtitle text via Sarvam Chat Completions (`sarvam-105b`).
+- `offscreen.html` / `offscreen.js` — MV3 Offscreen Document capturing tab audio via the `tabCapture` streamId, routing it to `AudioContext.destination` (movie stays audible), streaming 16kHz mono `linear16` PCM (~100ms chunks, base64) to the Sarvam realtime WebSocket (`wss://api.sarvam.ai/speech-to-text-realtime/ws`, `saaras:v4`, `mode=translate`, API key passed as the `api-subscription-key.<key>` WebSocket subprotocol), and translating final transcripts into casual Tagalog subtitles via Sarvam Chat Completions (`https://api.sarvam.ai/v2/chat/completions`, model `gemma4`). English subtitle mode skips the LLM and displays saaras's translated English directly.
 - `pcm-processor.js` — `AudioWorkletProcessor` (`wt-pcm-processor`) that resamples tab audio to 16kHz mono and emits Int16 PCM chunks (~1600 samples ≈ 100ms).
 
 ## Manifest V3 Configuration & Permissions
