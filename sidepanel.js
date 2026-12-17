@@ -120,6 +120,8 @@
   let roomPeerNames = [];
   let isTranslating = false;
   let isAutoSyncEnabled = true;
+  let isRemoteNavigating = false;
+  let remoteNavigationTimer = null;
   let isDrawerCollapsed = false;
   let hasAutoCollapsedOnConnect = false;
   let parentReqCounter = 0;
@@ -352,6 +354,16 @@
     item.textContent = text;
     chatMessagesEl.appendChild(item);
     chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  function appendVideoSwitchToast(title) {
+    if (chatEmptyStateEl) chatEmptyStateEl.classList.add('hidden');
+    const item = document.createElement('div');
+    item.className = 'chat-system chat-toast';
+    item.textContent = `Switched video to: ${String(title || '').slice(0, 160)}`;
+    chatMessagesEl.appendChild(item);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    setTimeout(() => item.remove(), 4300);
   }
 
   function appendChatMessage({ author, text, timestamp, isSelf }) {
@@ -1838,12 +1850,11 @@
       if (role === 'host') {
         broadcastToPeers({ ...data, senderName }, sourceConn.peer);
       }
-      appendSharedVideoCard({
-        senderName,
-        title,
-        url,
-        currentTime: data.currentTime,
-      });
+      if (data.type === 'CHANGE_VIDEO') {
+        navigateToSharedVideo(url, title);
+      } else {
+        appendSharedVideoCard({ senderName, title, url, currentTime: data.currentTime });
+      }
       return;
     }
 
@@ -2393,6 +2404,30 @@
     }
   }
 
+  async function navigateToSharedVideo(url, title) {
+    if (!isInjectableUrl(url)) return;
+    let targetTabId = isEmbeddedInDrawer && typeof hostTabId === 'number' ? hostTabId : null;
+    if (typeof targetTabId !== 'number') {
+      const tab = await getCurrentActiveTab();
+      if (!tab || typeof tab.id !== 'number') return;
+      targetTabId = tab.id;
+    }
+    activeTabId = targetTabId;
+    isRemoteNavigating = true;
+    await saveLastSharedUrl(url);
+    if (remoteNavigationTimer) clearTimeout(remoteNavigationTimer);
+    remoteNavigationTimer = setTimeout(() => {
+      isRemoteNavigating = false;
+      remoteNavigationTimer = null;
+    }, 3000);
+    try {
+      await chrome.tabs.update(targetTabId, { url });
+      appendVideoSwitchToast(title || url);
+    } catch (error) {
+      showAlert(`Could not open the shared video: ${error && error.message ? error.message : 'tab update failed'}`);
+    }
+  }
+
   function appendSharedVideoCard({ senderName, title, url, currentTime }) {
     if (chatEmptyStateEl) {
       chatEmptyStateEl.classList.add('hidden');
@@ -2462,20 +2497,15 @@
       return;
     }
     const state = await refreshTabVideoStatus();
-    if (!state || !state.url || !isInjectableUrl(state.url)) {
+    if (!state || !state.hasVideo || !state.url || !isInjectableUrl(state.url)) {
       showAlert('Open an HTTP/HTTPS video page before sharing.');
       return;
     }
     await saveLastSharedUrl(state.url);
     const payload = {
-      type: 'SHARE_VIDEO',
+      type: 'CHANGE_VIDEO',
       url: state.url,
       title: state.title || state.url,
-      currentTime: Number.isFinite(state.currentTime) ? state.currentTime : 0,
-      paused: Boolean(state.paused),
-      hasVideo: Boolean(state.hasVideo),
-      senderName: displayName,
-      timestamp: Date.now(),
     };
     broadcastToPeers(payload);
     appendSystemMessage(`Shared "${payload.title}" with room.`);
@@ -2757,7 +2787,7 @@
   sarvamApiKeyInput.addEventListener('blur', () => persistSarvamApiKey(sarvamApiKeyInput.value));
 
   async function handleLocalUrlChange(url, title) {
-    if (!isInjectableUrl(url)) {
+    if (isRemoteNavigating || !isInjectableUrl(url)) {
       return;
     }
     let state = await refreshTabVideoStatus();
@@ -2779,14 +2809,9 @@
     }
     await saveLastSharedUrl(url);
     const payload = {
-      type: 'SHARE_VIDEO',
+      type: 'CHANGE_VIDEO',
       url,
       title: (typeof title === 'string' && title.trim()) || state.title || url,
-      currentTime: Number.isFinite(state.currentTime) ? state.currentTime : 0,
-      paused: Boolean(state.paused),
-      hasVideo: true,
-      senderName: displayName,
-      timestamp: Date.now(),
     };
     broadcastToPeers(payload);
     appendSystemMessage(`Auto-shared "${payload.title}" with room.`);
@@ -2896,6 +2921,9 @@
     if (activeInfo && typeof activeInfo.tabId === 'number') {
       activeTabId = activeInfo.tabId;
       refreshTabVideoStatus();
+      if (isAutoSyncEnabled) {
+        chrome.tabs.get(activeInfo.tabId).then((tab) => handleLocalUrlChange(tab.url, tab.title)).catch(() => {});
+      }
     }
   });
 
