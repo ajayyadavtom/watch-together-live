@@ -1,7 +1,16 @@
 /**
- * WatchTogether Live — Content Script
- * Detects YouTube/HTML5 <video> elements, synchronizes play/pause/seek events
- * with a 350ms isRemoteAction lock, and injects the #wt-live-captions overlay.
+ * WatchTogether Live — Universal Media Sync Content Script
+ *
+ * - Top frame only (window === window.top):
+ *   Injects the collapsible right-side drawer iframe, floating edge tab & unread
+ *   badge, #wt-emoji-layer, #wt-live-captions overlay, SPA URL tracking, and
+ *   restores drawer/room state across page reloads and site navigations.
+ *
+ * - All frames (top + child iframes):
+ *   Runs a universal media detector via MutationObserver on document.documentElement
+ *   (and open Shadow DOMs) for <video> and <audio>, relays play/pause/seeked/ratechange
+ *   with a >=350ms isRemoteAction lock and 0.6s drift tolerance, plus Netflix
+ *   MAIN-world bridge and Spotify Play/Pause fallback adapters.
  */
 (() => {
   if (window.__wtContentScriptLoaded) {
@@ -9,7 +18,19 @@
   }
   window.__wtContentScriptLoaded = true;
 
+  const IS_TOP_FRAME = (() => {
+    try {
+      return window === window.top;
+    } catch (_err) {
+      return false;
+    }
+  })();
+
   const REMOTE_LOCK_MS = 350;
+  const NETFLIX_LOCK_MS = 650;
+  const DRIFT_TOLERANCE_SEC = 0.6;
+  const NETFLIX_BRIDGE_TIMEOUT_MS = 450;
+
   const CAPTION_BOX_ID = 'wt-live-captions';
   const CAPTION_STYLE_ID = 'wt-live-captions-style';
   const OVERLAY_STYLE_ID = 'wt-overlay-styles';
@@ -18,11 +39,15 @@
   const DRAWER_IFRAME_ID = 'wt-drawer-iframe';
   const DRAWER_EDGE_TAB_ID = 'wt-drawer-edge-tab';
   const UNREAD_BADGE_ID = 'wt-unread-badge';
+  const NETFLIX_CONTENT_SOURCE = 'wt-content-netflix';
+  const NETFLIX_BRIDGE_SOURCE = 'wt-netflix-bridge';
+
   const SIDEPANEL_URL = chrome.runtime.getURL('sidepanel.html');
   const parsedSidepanelUrl = new URL(SIDEPANEL_URL);
   const EXTENSION_ORIGIN = `${parsedSidepanelUrl.protocol}//${parsedSidepanelUrl.host}`;
 
-  let activeVideo = null;
+  let activeMedia = null;
+  let lastKnownPlaybackRate = 1;
   let isRemoteAction = false;
   let remoteLockTimer = null;
   let scanTimer = null;
@@ -35,12 +60,38 @@
   let unreadBadgeEl = null;
   let isDrawerCollapsed = true;
   let unreadCount = 0;
+  let myTabId = null;
+
+  let lastObservedHref = window.location.href;
+  let lastNotifiedUrl = window.location.href;
+  let navNotifyTimer = null;
+
+  // Netflix bridge RPC tracking
+  let netflixReqCounter = 0;
+  const pendingNetflixRequests = new Map();
+
+  // Spotify Play/Pause fallback tracking
+  let spotifyControlBtn = null;
+  let spotifyObserver = null;
+  let lastSpotifyPaused = null;
+
+  // Open Shadow DOM roots observed by mediaObserver
+  const observedShadowRoots = new WeakSet();
 
   const boundHandlers = {
     play: null,
     pause: null,
     seeked: null,
+    ratechange: null,
   };
+
+  function isNetflixHost() {
+    return /(^|\.)netflix\.com$/i.test(window.location.hostname);
+  }
+
+  function isSpotifyHost() {
+    return window.location.hostname === 'open.spotify.com';
+  }
 
   function engageRemoteLock(durationMs = REMOTE_LOCK_MS) {
     isRemoteAction = true;
@@ -58,57 +109,347 @@
       const maybePromise = chrome.runtime.sendMessage(payload);
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch(() => {
-          // Side panel may be closed or extension reloaded; ignore safely.
+          // Side panel / background may be unavailable or extension reloaded.
         });
       }
+      return maybePromise;
     } catch (_err) {
-      // Ignore invalidated extension context after reload.
+      return null;
     }
   }
 
-  function findTargetVideo() {
-    const ytMain = document.querySelector('#movie_player video.html5-main-stream, video.html5-main-stream');
-    if (ytMain && (ytMain.currentSrc || ytMain.src || ytMain.readyState > 0)) {
-      return ytMain;
+  // --- Universal Media Detection (Light DOM + Open Shadow DOM) ---
+
+  function isInsideDrawerContainer(node) {
+    if (!node || typeof node.closest !== 'function') {
+      return false;
     }
+    return Boolean(node.closest(`#${DRAWER_CONTAINER_ID}`));
+  }
 
-    const videos = Array.from(document.querySelectorAll('video'));
-    if (videos.length === 0) {
-      return null;
+  function observeShadowRoot(shadowRoot) {
+    if (!shadowRoot || observedShadowRoots.has(shadowRoot)) {
+      return;
     }
+    observedShadowRoots.add(shadowRoot);
+    try {
+      mediaObserver.observe(shadowRoot, {
+        childList: true,
+        subtree: true,
+      });
+    } catch (_err) {
+      // Ignore if shadowRoot is not observable.
+    }
+  }
 
-    let bestVideo = null;
-    let bestArea = 0;
+  function collectMediaElements(root = document.documentElement || document) {
+    const results = [];
+    if (!root) {
+      return results;
+    }
+    const stack = [root];
+    const visited = new Set();
 
-    for (const video of videos) {
-      const rect = video.getBoundingClientRect();
-      const area = rect.width * rect.height;
-      const isVisible = rect.width >= 100 && rect.height >= 60;
-      const hasSource = Boolean(video.currentSrc || video.src || video.readyState > 0);
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node || visited.has(node)) {
+        continue;
+      }
+      visited.add(node);
 
-      if (isVisible && hasSource && area > bestArea) {
-        bestArea = area;
-        bestVideo = video;
+      if (node.id === DRAWER_CONTAINER_ID) {
+        continue;
+      }
+
+      if (node.tagName === 'VIDEO' || node.tagName === 'AUDIO') {
+        if (!isInsideDrawerContainer(node)) {
+          results.push(node);
+        }
+      }
+
+      if (node.shadowRoot) {
+        observeShadowRoot(node.shadowRoot);
+        const shadowChildren = node.shadowRoot.children;
+        if (shadowChildren) {
+          for (let i = shadowChildren.length - 1; i >= 0; i -= 1) {
+            stack.push(shadowChildren[i]);
+          }
+        }
+      }
+
+      const children = node.children;
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          stack.push(children[i]);
+        }
       }
     }
 
-    if (bestVideo) {
-      return bestVideo;
-    }
+    return results;
+  }
 
-    // Fallback to any video that has a media source or is visible, then first video.
-    return (
-      videos.find((v) => Boolean(v.currentSrc || v.src || v.readyState > 0)) ||
-      videos.find((v) => {
-        const r = v.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      }) ||
-      videos[0]
+  function hasMediaSource(el) {
+    if (!el) {
+      return false;
+    }
+    return Boolean(
+      el.currentSrc ||
+        el.src ||
+        el.srcObject ||
+        el.readyState > 0 ||
+        (typeof el.querySelector === 'function' && el.querySelector('source[src]'))
     );
   }
 
+  function scoreElementCandidate(el) {
+    const isVideo = el.tagName === 'VIDEO';
+    const isAudio = el.tagName === 'AUDIO';
+    const hasSource = hasMediaSource(el);
+
+    if (isSpotifyHost() && !hasSource) {
+      return -1;
+    }
+
+    const isLive = el.duration === Infinity;
+    const duration = Number.isFinite(el.duration) ? el.duration : 0;
+    const hasSubstantialDuration = isLive || duration > 5;
+    const isShortClip = !isLive && duration > 0 && duration <= 5;
+    const isPlaying = !el.paused && !el.ended && el.readyState > 0;
+
+    if (isAudio && (!hasSource || isShortClip)) {
+      return -1;
+    }
+
+    let rect = { width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0 };
+    try {
+      rect = el.getBoundingClientRect();
+    } catch (_err) {
+      // Ignore layout errors on detached nodes.
+    }
+
+    let isStyleHidden = false;
+    try {
+      const style = window.getComputedStyle(el);
+      isStyleHidden =
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        parseFloat(style.opacity || '1') === 0;
+    } catch (_err) {
+      // Ignore computed style errors.
+    }
+
+    const isVisibleVideo = isVideo && rect.width >= 100 && rect.height >= 60 && !isStyleHidden;
+    const area = isVisibleVideo ? rect.width * rect.height : 0;
+    const inViewport =
+      isVisibleVideo &&
+      rect.bottom > 0 &&
+      rect.right > 0 &&
+      rect.top < window.innerHeight &&
+      rect.left < window.innerWidth;
+
+    if (!hasSource && !isVisibleVideo) {
+      return -1;
+    }
+
+    let score = 0;
+    if (isVisibleVideo && hasSource) {
+      score = 10000 + Math.min(50000, Math.round(area / 100));
+      if (inViewport) score += 5000;
+      if (hasSubstantialDuration) score += 3000;
+      if (isPlaying) score += 4000;
+      if (isShortClip && rect.width < 250) score -= 8000;
+    } else if ((isPlaying || el === activeMedia) && hasSource && hasSubstantialDuration) {
+      score = 8000 + (isPlaying ? 4000 : 0) + (isVideo ? 500 : 0);
+    } else if (hasSource && hasSubstantialDuration) {
+      score = 4000 + (isVideo ? 500 : 0);
+    } else if (isVisibleVideo) {
+      score = 2000 + Math.min(2000, Math.round(area / 100));
+    } else if (hasSource) {
+      score = 500;
+    }
+
+    if (el === activeMedia && !isShortClip && score > 0) {
+      score += 150;
+    }
+    return score;
+  }
+
+  function findTargetMedia() {
+    const ytMain = document.querySelector('#movie_player video.html5-main-stream, video.html5-main-stream');
+    if (ytMain && hasMediaSource(ytMain)) {
+      const rect = ytMain.getBoundingClientRect();
+      if (rect.width >= 100 && rect.height >= 60) {
+        return ytMain;
+      }
+    }
+
+    const candidates = collectMediaElements(document.documentElement || document);
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    let bestEl = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+      const score = scoreElementCandidate(el);
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+    return bestEl;
+  }
+
+  // --- Netflix Main-World Bridge Helpers ---
+
+  function sendNetflixBridgeRequest(type, payload = {}, timeoutMs = NETFLIX_BRIDGE_TIMEOUT_MS) {
+    if (!IS_TOP_FRAME || !isNetflixHost()) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      netflixReqCounter += 1;
+      const requestId = `wt-nf-${Date.now()}-${netflixReqCounter}`;
+      const timer = setTimeout(() => {
+        pendingNetflixRequests.delete(requestId);
+        resolve(null);
+      }, timeoutMs);
+
+      pendingNetflixRequests.set(requestId, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
+
+      try {
+        window.postMessage(
+          {
+            source: NETFLIX_CONTENT_SOURCE,
+            type,
+            requestId,
+            ...payload,
+          },
+          window.location.origin
+        );
+      } catch (_err) {
+        clearTimeout(timer);
+        pendingNetflixRequests.delete(requestId);
+        resolve(null);
+      }
+    });
+  }
+
+  // --- Spotify Play/Pause Fallback Adapter ---
+
+  function getSpotifyPlayPauseButton() {
+    if (!isSpotifyHost()) {
+      return null;
+    }
+    return document.querySelector('[data-testid="control-button-playpause"]');
+  }
+
+  function detectSpotifyPaused(btn) {
+    if (!btn) {
+      return null;
+    }
+    const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`.trim().toLowerCase();
+    if (!label) {
+      return null;
+    }
+    if (label.includes('pause')) {
+      return false;
+    }
+    if (label.includes('play')) {
+      return true;
+    }
+    return null;
+  }
+
+  function parseSpotifyTimeText(selector) {
+    const el = document.querySelector(selector);
+    if (!el || typeof el.textContent !== 'string') {
+      return 0;
+    }
+    const parts = el.textContent
+      .trim()
+      .split(':')
+      .map((p) => Number(p));
+    if (parts.some((n) => !Number.isFinite(n) || n < 0)) {
+      return 0;
+    }
+    if (parts.length === 2) {
+      return parts[0] * 60 + parts[1];
+    }
+    if (parts.length === 3) {
+      return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+    return 0;
+  }
+
+  function disconnectSpotifyFallbackObserver() {
+    if (spotifyObserver) {
+      spotifyObserver.disconnect();
+      spotifyObserver = null;
+    }
+    spotifyControlBtn = null;
+    lastSpotifyPaused = null;
+  }
+
+  function syncSpotifyFallbackObserver() {
+    if (!isSpotifyHost() || activeMedia) {
+      disconnectSpotifyFallbackObserver();
+      return;
+    }
+
+    const btn = getSpotifyPlayPauseButton();
+    if (!btn) {
+      disconnectSpotifyFallbackObserver();
+      return;
+    }
+
+    if (spotifyControlBtn === btn && spotifyObserver) {
+      return;
+    }
+
+    disconnectSpotifyFallbackObserver();
+    spotifyControlBtn = btn;
+    lastSpotifyPaused = detectSpotifyPaused(btn);
+
+    spotifyObserver = new MutationObserver(() => {
+      if (!spotifyControlBtn || !document.contains(spotifyControlBtn)) {
+        disconnectSpotifyFallbackObserver();
+        return;
+      }
+      const nowPaused = detectSpotifyPaused(spotifyControlBtn);
+      if (nowPaused === null || nowPaused === lastSpotifyPaused) {
+        return;
+      }
+      lastSpotifyPaused = nowPaused;
+      if (isRemoteAction) {
+        return;
+      }
+      emitLocalMediaEvent({
+        type: 'VIDEO_EVENT',
+        eventId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        action: nowPaused ? 'pause' : 'play',
+        currentTime: parseSpotifyTimeText('[data-testid="playback-position"]'),
+        duration: parseSpotifyTimeText('[data-testid="playback-duration"]'),
+        paused: nowPaused,
+        playbackRate: 1,
+        url: window.location.href,
+        title: document.title,
+        timestamp: Date.now(),
+      });
+    });
+
+    spotifyObserver.observe(btn, {
+      attributes: true,
+      attributeFilter: ['aria-label', 'title'],
+    });
+  }
+
+  // --- Top-Frame UI Overlays (Captions, Emoji Layer, Collapsible Drawer) ---
+
   function ensureCaptionStyles() {
-    if (document.getElementById(CAPTION_STYLE_ID)) {
+    if (!IS_TOP_FRAME || document.getElementById(CAPTION_STYLE_ID)) {
       return;
     }
 
@@ -171,12 +512,17 @@
   }
 
   function findPlayerContainer(video) {
-    if (!video) {
+    if (!video || video.tagName !== 'VIDEO') {
+      return null;
+    }
+
+    const rect = video.getBoundingClientRect();
+    if (rect.width < 120 || rect.height < 80) {
       return null;
     }
 
     const knownContainer = video.closest(
-      '#movie_player, .html5-video-player, .video-js, .plyr, [data-player], .shaka-video-container'
+      '#movie_player, .html5-video-player, .watch-video--player-view, [data-uia="player"], .video-js, .plyr, [data-player], .shaka-video-container'
     );
     if (knownContainer) {
       return knownContainer;
@@ -195,25 +541,34 @@
   }
 
   function updateViewportCaptionPosition() {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
     const box = document.getElementById(CAPTION_BOX_ID);
-    if (!box || captionMode !== 'viewport' || !activeVideo || !document.contains(activeVideo)) {
+    if (!box || captionMode !== 'viewport') {
       return;
     }
 
-    const rect = activeVideo.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) {
-      return;
+    if (activeMedia && activeMedia.tagName === 'VIDEO' && document.contains(activeMedia)) {
+      const rect = activeMedia.getBoundingClientRect();
+      if (rect.width >= 120 && rect.height >= 80) {
+        const centerX = rect.left + rect.width / 2;
+        const bottomOffset = Math.max(16, window.innerHeight - rect.bottom + Math.min(56, rect.height * 0.1));
+        box.style.left = `${centerX}px`;
+        box.style.bottom = `${bottomOffset}px`;
+        box.style.maxWidth = `${Math.max(200, Math.min(rect.width * 0.86, 780))}px`;
+        return;
+      }
     }
 
-    const centerX = rect.left + rect.width / 2;
-    const bottomOffset = Math.max(16, window.innerHeight - rect.bottom + Math.min(56, rect.height * 0.1));
-    box.style.left = `${centerX}px`;
-    box.style.bottom = `${bottomOffset}px`;
-    box.style.maxWidth = `${Math.max(200, Math.min(rect.width * 0.86, 780))}px`;
+    // Fallback for embedded iframe players, audio-only sites, or hidden video elements.
+    box.style.left = '50%';
+    box.style.bottom = '56px';
+    box.style.maxWidth = 'min(86vw, 780px)';
   }
 
   function scheduleViewportReposition() {
-    if (captionMode !== 'viewport') {
+    if (!IS_TOP_FRAME || captionMode !== 'viewport') {
       return;
     }
     if (repositionRaf) {
@@ -228,7 +583,7 @@
   function getCaptionMountRoot(video) {
     const fullscreenRoot = document.fullscreenElement || document.webkitFullscreenElement;
 
-    if (video) {
+    if (video && video.tagName === 'VIDEO') {
       const container = findPlayerContainer(video);
       if (container && (!fullscreenRoot || fullscreenRoot.contains(container))) {
         return { mode: 'container', node: container };
@@ -245,7 +600,7 @@
   }
 
   function ensureCaptionBox(video) {
-    if (!video) {
+    if (!IS_TOP_FRAME) {
       return null;
     }
 
@@ -296,10 +651,13 @@
   }
 
   function setCaptionText(text, speaker = '') {
-    if (!activeVideo) {
-      attachToBestVideo();
+    if (!IS_TOP_FRAME) {
+      return;
     }
-    const box = ensureCaptionBox(activeVideo);
+    if (!activeMedia) {
+      attachToBestMedia();
+    }
+    const box = ensureCaptionBox(activeMedia);
     if (!box) {
       return;
     }
@@ -332,23 +690,27 @@
     scheduleViewportReposition();
   }
 
-  function buildVideoPayload(action, video) {
+  // --- Local Media Event Emission & Listeners (All Frames) ---
+
+  function buildMediaPayload(action, media) {
+    const rate = Number.isFinite(media.playbackRate) && media.playbackRate > 0 ? media.playbackRate : 1;
     return {
       type: 'VIDEO_EVENT',
       eventId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       action,
-      currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-      duration: Number.isFinite(video.duration) ? video.duration : 0,
-      paused: Boolean(video.paused),
-      playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
+      currentTime: Number.isFinite(media.currentTime) ? media.currentTime : 0,
+      duration: Number.isFinite(media.duration) ? media.duration : 0,
+      isLive: media.duration === Infinity,
+      paused: Boolean(media.paused),
+      playbackRate: rate,
       url: window.location.href,
       title: document.title,
       timestamp: Date.now(),
     };
   }
 
-  function emitLocalVideoEvent(payload) {
-    if (drawerIframe && drawerIframe.contentWindow) {
+  function emitLocalMediaEvent(payload) {
+    if (IS_TOP_FRAME && drawerIframe && drawerIframe.contentWindow) {
       postMessageToIframe({
         source: 'wt-drawer-host',
         ...payload,
@@ -357,146 +719,228 @@
     safeSendMessage(payload);
   }
 
-  function detachVideoListeners() {
-    if (!activeVideo) {
+  function detachMediaListeners() {
+    if (!activeMedia) {
       return;
     }
     if (boundHandlers.play) {
-      activeVideo.removeEventListener('play', boundHandlers.play);
+      activeMedia.removeEventListener('play', boundHandlers.play);
     }
     if (boundHandlers.pause) {
-      activeVideo.removeEventListener('pause', boundHandlers.pause);
+      activeMedia.removeEventListener('pause', boundHandlers.pause);
     }
     if (boundHandlers.seeked) {
-      activeVideo.removeEventListener('seeked', boundHandlers.seeked);
+      activeMedia.removeEventListener('seeked', boundHandlers.seeked);
+    }
+    if (boundHandlers.ratechange) {
+      activeMedia.removeEventListener('ratechange', boundHandlers.ratechange);
     }
     boundHandlers.play = null;
     boundHandlers.pause = null;
     boundHandlers.seeked = null;
+    boundHandlers.ratechange = null;
   }
 
-  function attachVideoListeners(video) {
-    detachVideoListeners();
-    activeVideo = video;
+  function attachMediaListeners(media) {
+    detachMediaListeners();
+    activeMedia = media;
 
-    if (!video) {
+    if (!media) {
+      lastKnownPlaybackRate = 1;
       return;
     }
+
+    lastKnownPlaybackRate =
+      Number.isFinite(media.playbackRate) && media.playbackRate > 0 ? media.playbackRate : 1;
 
     boundHandlers.play = () => {
       if (isRemoteAction) {
         return;
       }
-      emitLocalVideoEvent(buildVideoPayload('play', video));
+      emitLocalMediaEvent(buildMediaPayload('play', media));
     };
 
     boundHandlers.pause = () => {
       if (isRemoteAction) {
         return;
       }
-      emitLocalVideoEvent(buildVideoPayload('pause', video));
+      emitLocalMediaEvent(buildMediaPayload('pause', media));
     };
 
     boundHandlers.seeked = () => {
       if (isRemoteAction) {
         return;
       }
-      emitLocalVideoEvent(buildVideoPayload('seek', video));
+      emitLocalMediaEvent(buildMediaPayload('seek', media));
     };
 
-    video.addEventListener('play', boundHandlers.play);
-    video.addEventListener('pause', boundHandlers.pause);
-    video.addEventListener('seeked', boundHandlers.seeked);
+    boundHandlers.ratechange = () => {
+      const nextRate =
+        Number.isFinite(media.playbackRate) && media.playbackRate > 0 ? media.playbackRate : 1;
+      if (Math.abs(nextRate - lastKnownPlaybackRate) <= 0.01) {
+        return;
+      }
+      lastKnownPlaybackRate = nextRate;
+      if (isRemoteAction) {
+        return;
+      }
+      emitLocalMediaEvent(buildMediaPayload('ratechange', media));
+    };
 
-    ensureCaptionBox(video);
+    media.addEventListener('play', boundHandlers.play);
+    media.addEventListener('pause', boundHandlers.pause);
+    media.addEventListener('seeked', boundHandlers.seeked);
+    media.addEventListener('ratechange', boundHandlers.ratechange);
+
+    if (IS_TOP_FRAME) {
+      ensureCaptionBox(media);
+    }
   }
 
-  function attachToBestVideo() {
-    const candidate = findTargetVideo();
+  function attachToBestMedia() {
+    const candidate = findTargetMedia();
     if (!candidate) {
-      if (activeVideo && !document.contains(activeVideo)) {
-        detachVideoListeners();
-        activeVideo = null;
+      if (activeMedia && (!document.contains(activeMedia) || !hasMediaSource(activeMedia))) {
+        detachMediaListeners();
+        activeMedia = null;
       }
+      syncSpotifyFallbackObserver();
       return null;
     }
 
-    if (candidate !== activeVideo || !document.contains(activeVideo)) {
-      attachVideoListeners(candidate);
-    } else {
-      ensureCaptionBox(activeVideo);
+    if (candidate !== activeMedia || !document.contains(activeMedia)) {
+      attachMediaListeners(candidate);
+    } else if (IS_TOP_FRAME) {
+      ensureCaptionBox(activeMedia);
     }
 
-    return activeVideo;
+    syncSpotifyFallbackObserver();
+    return activeMedia;
   }
 
-  function scheduleVideoScan() {
+  function scheduleMediaScan() {
     if (scanTimer) {
       return;
     }
     scanTimer = setTimeout(() => {
       scanTimer = null;
-      attachToBestVideo();
+      attachToBestMedia();
     }, 250);
   }
 
+  // --- Apply Remote Playback Commands ---
+
   async function applyRemoteCommand(message) {
-    const video = attachToBestVideo();
-    if (!video) {
-      return { ok: false, error: 'NO_VIDEO', message: 'No video element found on active page.' };
+    const { action, currentTime, paused, playbackRate } = message;
+
+    // Netflix adapter: strictly use MAIN-world Cadmium API via postMessage, never mutate <video>.currentTime.
+    if (IS_TOP_FRAME && isNetflixHost()) {
+      engageRemoteLock(NETFLIX_LOCK_MS);
+      const nfResult = await sendNetflixBridgeRequest('NETFLIX_COMMAND', {
+        action,
+        currentTime,
+        paused,
+        playbackRate,
+      });
+      engageRemoteLock(NETFLIX_LOCK_MS);
+      if (nfResult) {
+        return nfResult;
+      }
+      return {
+        ok: false,
+        error: 'PLAYBACK_ERROR',
+        message: 'Netflix player bridge did not respond. Reload the Netflix tab if it was open before extension load.',
+      };
     }
 
-    const { action, currentTime, paused } = message;
+    const media = attachToBestMedia();
+    if (!media) {
+      // Spotify fallback when no <audio>/<video> element is accessible.
+      if (isSpotifyHost()) {
+        const playPauseBtn = getSpotifyPlayPauseButton();
+        if (playPauseBtn) {
+          if (action === 'ratechange') {
+            return { ok: true };
+          }
+          const targetPaused =
+            action === 'play'
+              ? false
+              : action === 'pause'
+                ? true
+                : typeof paused === 'boolean'
+                  ? paused
+                  : null;
+
+          if (targetPaused !== null) {
+            const currentPaused = detectSpotifyPaused(playPauseBtn);
+            if (currentPaused === null || currentPaused !== targetPaused) {
+              lastSpotifyPaused = targetPaused;
+              engageRemoteLock(REMOTE_LOCK_MS);
+              playPauseBtn.click();
+              engageRemoteLock(REMOTE_LOCK_MS);
+            }
+          }
+          return { ok: true };
+        }
+      }
+
+      return { ok: false, error: 'NO_VIDEO', message: 'No media element found on active frame.' };
+    }
+
     engageRemoteLock(REMOTE_LOCK_MS);
 
     try {
+      if (
+        typeof playbackRate === 'number' &&
+        Number.isFinite(playbackRate) &&
+        playbackRate > 0 &&
+        playbackRate <= 16
+      ) {
+        if (Math.abs(media.playbackRate - playbackRate) > 0.01) {
+          media.playbackRate = playbackRate;
+          lastKnownPlaybackRate = playbackRate;
+        }
+      }
+
       if (action === 'play') {
         if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
-          if (Math.abs(video.currentTime - currentTime) > 0.5) {
-            video.currentTime = currentTime;
+          if (Math.abs(media.currentTime - currentTime) > DRIFT_TOLERANCE_SEC) {
+            media.currentTime = currentTime;
           }
         }
-        if (video.paused) {
-          await video.play();
+        if (media.paused) {
+          await media.play();
         }
       } else if (action === 'pause') {
-        if (!video.paused) {
-          video.pause();
+        if (!media.paused) {
+          media.pause();
         }
         if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
-          if (Math.abs(video.currentTime - currentTime) > 0.5) {
-            video.currentTime = currentTime;
+          if (Math.abs(media.currentTime - currentTime) > DRIFT_TOLERANCE_SEC) {
+            media.currentTime = currentTime;
           }
         }
-      } else if (action === 'seek') {
+      } else if (action === 'seek' || action === 'sync') {
         if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
-          if (Math.abs(video.currentTime - currentTime) > 0.3) {
-            video.currentTime = currentTime;
+          if (Math.abs(media.currentTime - currentTime) > DRIFT_TOLERANCE_SEC) {
+            media.currentTime = currentTime;
           }
         }
         if (typeof paused === 'boolean') {
-          if (paused && !video.paused) {
-            video.pause();
-          } else if (!paused && video.paused) {
-            await video.play();
+          if (paused && !media.paused) {
+            media.pause();
+          } else if (!paused && media.paused) {
+            await media.play();
           }
         }
-      } else if (action === 'sync') {
+      } else if (action === 'ratechange') {
         if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
-          if (Math.abs(video.currentTime - currentTime) > 0.5) {
-            video.currentTime = currentTime;
-          }
-        }
-        if (typeof paused === 'boolean') {
-          if (paused && !video.paused) {
-            video.pause();
-          } else if (!paused && video.paused) {
-            await video.play();
+          if (Math.abs(media.currentTime - currentTime) > DRIFT_TOLERANCE_SEC) {
+            media.currentTime = currentTime;
           }
         }
       }
 
-      // Refresh the 350ms lock after playback/seek operations dispatch.
       engageRemoteLock(REMOTE_LOCK_MS);
       return { ok: true };
     } catch (error) {
@@ -505,13 +949,15 @@
       return {
         ok: false,
         error: isAutoplayBlocked ? 'AUTOPLAY_BLOCKED' : 'PLAYBACK_ERROR',
-        message: error ? error.message : 'Failed to apply remote video command.',
+        message: error ? error.message : 'Failed to apply remote media command.',
       };
     }
   }
 
+  // --- Top-Frame Drawer, Edge Tab, Unread Badge, Emoji Layer ---
+
   function ensureOverlayStyles() {
-    if (document.getElementById(OVERLAY_STYLE_ID)) {
+    if (!IS_TOP_FRAME || document.getElementById(OVERLAY_STYLE_ID)) {
       return;
     }
     const style = document.createElement('style');
@@ -577,8 +1023,9 @@
       }
 
       #${DRAWER_CONTAINER_ID}.wt-drawer-collapsed {
-        transform: translateX(100%);
+        transform: translateX(calc(100% + 40px));
         pointer-events: none;
+        box-shadow: none;
       }
 
       #${DRAWER_IFRAME_ID} {
@@ -594,62 +1041,61 @@
         all: initial;
         position: fixed;
         top: 50%;
-        right: 0;
+        right: 10px;
         transform: translateY(-50%);
         z-index: 2147483646;
+        width: 34px;
+        height: 34px;
+        padding: 0;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 10px 9px 10px 10px;
-        border-radius: 12px 0 0 12px;
-        background: rgba(15, 20, 31, 0.94);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-right: none;
-        box-shadow: -4px 6px 20px rgba(0, 0, 0, 0.45);
+        justify-content: center;
+        border-radius: 999px;
+        background: rgba(15, 20, 31, 0.86);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
         color: #f8fafc;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        font-size: 13px;
-        font-weight: 600;
         cursor: pointer;
         user-select: none;
-        transition: background 0.15s ease, transform 0.15s ease;
+        opacity: 0.84;
+        transition: background 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
+        box-sizing: border-box;
       }
 
       #${DRAWER_EDGE_TAB_ID}:hover {
         background: rgba(30, 39, 58, 0.98);
+        opacity: 1;
+        transform: translateY(-50%) scale(1.06);
       }
 
       #${DRAWER_EDGE_TAB_ID}.wt-edge-hidden {
         display: none;
       }
 
-      #${DRAWER_EDGE_TAB_ID} .wt-edge-chevron {
-        font-size: 12px;
-        line-height: 1;
-        color: #a5b4fc;
-      }
-
       #${DRAWER_EDGE_TAB_ID} .wt-edge-icon {
-        width: 15px;
-        height: 15px;
+        width: 16px;
+        height: 16px;
         display: block;
         color: #f1f5f9;
       }
 
       #${UNREAD_BADGE_ID} {
         position: absolute;
-        top: -7px;
-        left: -8px;
-        min-width: 18px;
-        height: 18px;
-        padding: 0 5px;
+        top: -5px;
+        left: -5px;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 4px;
         border-radius: 999px;
         background: #ef4444;
         color: #ffffff;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        font-size: 10.5px;
+        font-size: 10px;
         font-weight: 700;
-        line-height: 18px;
+        line-height: 17px;
         text-align: center;
         box-shadow: 0 2px 8px rgba(239, 68, 68, 0.6);
         box-sizing: border-box;
@@ -674,6 +1120,9 @@
   }
 
   function ensureEmojiLayer() {
+    if (!IS_TOP_FRAME) {
+      return null;
+    }
     ensureOverlayStyles();
     let layer = document.getElementById(EMOJI_LAYER_ID);
     if (!layer) {
@@ -689,6 +1138,9 @@
   }
 
   function spawnEmojiReaction(rawEmoji) {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
     const emoji = typeof rawEmoji === 'string' ? rawEmoji.trim().slice(0, 8) : '';
     if (!emoji) {
       return;
@@ -698,13 +1150,13 @@
       return;
     }
 
-    const video = activeVideo && document.contains(activeVideo) ? activeVideo : findTargetVideo();
+    const media = activeMedia && document.contains(activeMedia) ? activeMedia : findTargetMedia();
     let minX = window.innerWidth * 0.25;
     let maxX = window.innerWidth * 0.82;
     let startY = window.innerHeight - 64;
 
-    if (video) {
-      const rect = video.getBoundingClientRect();
+    if (media && media.tagName === 'VIDEO') {
+      const rect = media.getBoundingClientRect();
       if (rect.width >= 80 && rect.height >= 60) {
         minX = Math.max(24, rect.left + rect.width * 0.18);
         maxX = Math.min(window.innerWidth - 48, rect.left + rect.width * 0.84);
@@ -752,7 +1204,7 @@
   }
 
   function postMessageToIframe(payload) {
-    if (!drawerIframe || !drawerIframe.contentWindow) {
+    if (!IS_TOP_FRAME || !drawerIframe || !drawerIframe.contentWindow) {
       return;
     }
     try {
@@ -775,25 +1227,56 @@
     unreadBadgeEl.classList.remove('wt-badge-hidden');
   }
 
-  function setDrawerCollapsed(collapsed) {
-    isDrawerCollapsed = Boolean(collapsed);
-    if (!drawerContainer || !drawerEdgeTab) {
+  async function persistDrawerOpenState(drawerOpen) {
+    if (!IS_TOP_FRAME) {
       return;
     }
-    if (isDrawerCollapsed) {
-      drawerContainer.classList.add('wt-drawer-collapsed');
-      drawerContainer.style.setProperty('transform', 'translateX(100%)', 'important');
-      drawerContainer.style.setProperty('pointer-events', 'none', 'important');
-      drawerEdgeTab.classList.remove('wt-edge-hidden');
-      drawerEdgeTab.style.setProperty('display', 'inline-flex', 'important');
-    } else {
-      unreadCount = 0;
-      updateUnreadBadgeUI();
-      drawerContainer.classList.remove('wt-drawer-collapsed');
-      drawerContainer.style.setProperty('transform', 'translateX(0)', 'important');
-      drawerContainer.style.setProperty('pointer-events', 'auto', 'important');
-      drawerEdgeTab.classList.add('wt-edge-hidden');
-      drawerEdgeTab.style.setProperty('display', 'none', 'important');
+    try {
+      const existing = await chrome.storage.session.get(['roomId', 'sessionTabId']);
+      const shouldClaimTab =
+        existing.sessionTabId == null ||
+        existing.sessionTabId === myTabId ||
+        !existing.roomId;
+
+      const patch = { drawerOpen: Boolean(drawerOpen) };
+      if (shouldClaimTab && typeof myTabId === 'number') {
+        patch.sessionTabId = myTabId;
+      }
+      await chrome.storage.session.set(patch);
+    } catch (_err) {
+      safeSendMessage({
+        type: 'SET_SESSION_STATE',
+        drawerOpen: Boolean(drawerOpen),
+      });
+    }
+  }
+
+  function setDrawerCollapsed(collapsed, { persist = true } = {}) {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
+    isDrawerCollapsed = Boolean(collapsed);
+    if (drawerContainer && drawerEdgeTab) {
+      if (isDrawerCollapsed) {
+        drawerContainer.classList.add('wt-drawer-collapsed');
+        drawerContainer.style.setProperty('transform', 'translateX(calc(100% + 40px))', 'important');
+        drawerContainer.style.setProperty('box-shadow', 'none', 'important');
+        drawerContainer.style.setProperty('pointer-events', 'none', 'important');
+        drawerEdgeTab.classList.remove('wt-edge-hidden');
+        drawerEdgeTab.style.setProperty('display', 'inline-flex', 'important');
+      } else {
+        unreadCount = 0;
+        updateUnreadBadgeUI();
+        drawerContainer.classList.remove('wt-drawer-collapsed');
+        drawerContainer.style.setProperty('transform', 'translateX(0)', 'important');
+        drawerContainer.style.setProperty('box-shadow', '-8px 0 28px rgba(0, 0, 0, 0.5)', 'important');
+        drawerContainer.style.setProperty('pointer-events', 'auto', 'important');
+        drawerEdgeTab.classList.add('wt-edge-hidden');
+        drawerEdgeTab.style.setProperty('display', 'none', 'important');
+      }
+    }
+    if (persist) {
+      persistDrawerOpenState(!isDrawerCollapsed);
     }
     postMessageToIframe({
       source: 'wt-drawer-host',
@@ -819,6 +1302,9 @@
   }
 
   function ensureDrawer() {
+    if (!IS_TOP_FRAME) {
+      return null;
+    }
     ensureOverlayStyles();
     const mountTarget = document.documentElement || document.body;
     if (!mountTarget) {
@@ -826,8 +1312,9 @@
     }
 
     if (!drawerContainer || !document.contains(drawerContainer)) {
-      // Remove any orphaned drawer containers left behind across extension reloads.
-      const existingContainers = document.querySelectorAll ? document.querySelectorAll(`#${DRAWER_CONTAINER_ID}`) : [];
+      const existingContainers = document.querySelectorAll
+        ? document.querySelectorAll(`#${DRAWER_CONTAINER_ID}`)
+        : [];
       for (const stale of existingContainers) {
         stale.remove();
       }
@@ -839,7 +1326,8 @@
       drawerContainer = document.createElement('div');
       drawerContainer.id = DRAWER_CONTAINER_ID;
       drawerContainer.className = 'wt-drawer-collapsed';
-      drawerContainer.style.setProperty('transform', 'translateX(100%)', 'important');
+      drawerContainer.style.setProperty('transform', 'translateX(calc(100% + 40px))', 'important');
+      drawerContainer.style.setProperty('box-shadow', 'none', 'important');
       drawerContainer.style.setProperty('pointer-events', 'none', 'important');
 
       drawerIframe = document.createElement('iframe');
@@ -853,7 +1341,9 @@
     }
 
     if (!drawerEdgeTab || !document.contains(drawerEdgeTab)) {
-      const existingTabs = document.querySelectorAll ? document.querySelectorAll(`#${DRAWER_EDGE_TAB_ID}`) : [];
+      const existingTabs = document.querySelectorAll
+        ? document.querySelectorAll(`#${DRAWER_EDGE_TAB_ID}`)
+        : [];
       for (const staleTab of existingTabs) {
         staleTab.remove();
       }
@@ -866,22 +1356,18 @@
       drawerEdgeTab.id = DRAWER_EDGE_TAB_ID;
       drawerEdgeTab.type = 'button';
       drawerEdgeTab.className = 'wt-edge-hidden';
+      drawerEdgeTab.title = 'Open WatchTogether Live';
       drawerEdgeTab.setAttribute('aria-label', 'Open WatchTogether Live drawer');
-
-      const chevron = document.createElement('span');
-      chevron.className = 'wt-edge-chevron';
-      chevron.textContent = '❮';
 
       unreadBadgeEl = document.createElement('span');
       unreadBadgeEl.id = UNREAD_BADGE_ID;
       unreadBadgeEl.className = 'wt-badge-hidden';
 
-      drawerEdgeTab.appendChild(chevron);
       drawerEdgeTab.appendChild(createEdgeTabIcon());
       drawerEdgeTab.appendChild(unreadBadgeEl);
 
       drawerEdgeTab.addEventListener('click', () => {
-        setDrawerCollapsed(false);
+        setDrawerCollapsed(false, { persist: true });
       });
 
       mountTarget.appendChild(drawerEdgeTab);
@@ -891,17 +1377,80 @@
   }
 
   function toggleDrawer() {
-    if (!drawerContainer || !document.contains(drawerContainer)) {
-      ensureDrawer();
-      setDrawerCollapsed(false);
+    if (!IS_TOP_FRAME) {
       return;
     }
-    setDrawerCollapsed(!isDrawerCollapsed);
+    if (!drawerContainer || !document.contains(drawerContainer)) {
+      ensureDrawer();
+      setDrawerCollapsed(false, { persist: true });
+      return;
+    }
+    setDrawerCollapsed(!isDrawerCollapsed, { persist: true });
   }
 
-  function getVideoStateResponse() {
-    const video = attachToBestVideo();
-    if (!video) {
+  async function restoreSessionDrawerState() {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
+    try {
+      const session = await chrome.runtime.sendMessage({ type: 'GET_SESSION_STATE' });
+      if (!session || !session.ok) {
+        return;
+      }
+      myTabId = typeof session.tabId === 'number' ? session.tabId : myTabId;
+      const isOwningTab =
+        session.sessionTabId == null ||
+        (typeof myTabId === 'number' && session.sessionTabId === myTabId);
+
+      if (!isOwningTab) {
+        return;
+      }
+
+      if (session.drawerOpen || (session.roomId && session.role)) {
+        ensureDrawer();
+        setDrawerCollapsed(!session.drawerOpen, { persist: false });
+      }
+    } catch (_err) {
+      // Ignore transient startup messaging failure.
+    }
+  }
+
+  // --- Frame State Inspection ---
+
+  async function getVideoStateResponse() {
+    if (IS_TOP_FRAME && isNetflixHost()) {
+      const nfState = await sendNetflixBridgeRequest('NETFLIX_GET_STATE');
+      if (nfState && nfState.hasVideo) {
+        return {
+          ...nfState,
+          ok: true,
+          url: window.location.href,
+          title: document.title,
+        };
+      }
+    }
+
+    const media = attachToBestMedia();
+    if (!media) {
+      if (isSpotifyHost()) {
+        const playPauseBtn = getSpotifyPlayPauseButton();
+        if (playPauseBtn) {
+          const paused = detectSpotifyPaused(playPauseBtn);
+          return {
+            ok: true,
+            hasVideo: true,
+            isSpotifyFallback: true,
+            mediaType: 'audio',
+            currentTime: parseSpotifyTimeText('[data-testid="playback-position"]'),
+            duration: parseSpotifyTimeText('[data-testid="playback-duration"]'),
+            paused: paused === null ? true : paused,
+            playbackRate: 1,
+            url: window.location.href,
+            title: document.title,
+          };
+        }
+      }
+
       return {
         ok: true,
         hasVideo: false,
@@ -910,24 +1459,61 @@
       };
     }
 
+    let area = 0;
+    if (media.tagName === 'VIDEO') {
+      try {
+        const rect = media.getBoundingClientRect();
+        area = rect.width * rect.height;
+      } catch (_err) {
+        area = 0;
+      }
+    }
+
     return {
       ok: true,
       hasVideo: true,
-      currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-      duration: Number.isFinite(video.duration) ? video.duration : 0,
-      paused: Boolean(video.paused),
-      playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
+      mediaType: media.tagName === 'AUDIO' ? 'audio' : 'video',
+      area,
+      currentTime: Number.isFinite(media.currentTime) ? media.currentTime : 0,
+      duration: Number.isFinite(media.duration) ? media.duration : 0,
+      isLive: media.duration === Infinity,
+      paused: Boolean(media.paused),
+      playbackRate:
+        Number.isFinite(media.playbackRate) && media.playbackRate > 0 ? media.playbackRate : 1,
       url: window.location.href,
       title: document.title,
     };
   }
 
+  // --- Window Message Listeners (Netflix Bridge + Drawer Iframe) ---
+
   window.addEventListener('message', (event) => {
-    if (event.origin !== EXTENSION_ORIGIN) {
+    const data = event.data;
+    if (!data || typeof data !== 'object') {
       return;
     }
-    const data = event.data;
-    if (!data || typeof data !== 'object' || data.source !== 'wt-drawer-iframe') {
+
+    // Main-world Netflix bridge responses (same origin & same window).
+    if (
+      IS_TOP_FRAME &&
+      event.source === window &&
+      event.origin === window.location.origin &&
+      data.source === NETFLIX_BRIDGE_SOURCE &&
+      data.requestId
+    ) {
+      const resolver = pendingNetflixRequests.get(data.requestId);
+      if (resolver) {
+        pendingNetflixRequests.delete(data.requestId);
+        resolver(data.payload || null);
+      }
+      return;
+    }
+
+    // Embedded drawer iframe messages (top frame only).
+    if (!IS_TOP_FRAME || event.origin !== EXTENSION_ORIGIN) {
+      return;
+    }
+    if (data.source !== 'wt-drawer-iframe') {
       return;
     }
 
@@ -941,12 +1527,12 @@
     }
 
     if (data.type === 'HIDE_DRAWER') {
-      setDrawerCollapsed(true);
+      setDrawerCollapsed(true, { persist: true });
       return;
     }
 
     if (data.type === 'OPEN_DRAWER') {
-      setDrawerCollapsed(false);
+      setDrawerCollapsed(false, { persist: true });
       return;
     }
 
@@ -974,11 +1560,13 @@
     }
 
     if (data.type === 'GET_VIDEO_STATE' && data.requestId) {
-      postMessageToIframe({
-        source: 'wt-drawer-host',
-        type: 'VIDEO_RESPONSE',
-        requestId: data.requestId,
-        response: getVideoStateResponse(),
+      getVideoStateResponse().then((response) => {
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          type: 'VIDEO_RESPONSE',
+          requestId: data.requestId,
+          response,
+        });
       });
       return;
     }
@@ -995,8 +1583,58 @@
     }
   });
 
+  // --- Extension Runtime Message Listener ---
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== 'string') {
+      return false;
+    }
+
+    // All-frames media query from background.js
+    if (message.type === 'WT_FRAME_GET_STATE' && message.wtRequestId) {
+      getVideoStateResponse().then((state) => {
+        safeSendMessage({
+          type: 'WT_FRAME_STATE_RESULT',
+          wtRequestId: message.wtRequestId,
+          state,
+        });
+      });
+      return false;
+    }
+
+    // All-frames remote playback command
+    if (message.type === 'REMOTE_VIDEO_COMMAND') {
+      if (message.wtRequestId) {
+        applyRemoteCommand(message).then((result) => {
+          safeSendMessage({
+            type: 'WT_COMMAND_RESULT',
+            wtRequestId: message.wtRequestId,
+            result,
+          });
+        });
+        return false;
+      }
+      if (!IS_TOP_FRAME) {
+        return false;
+      }
+      applyRemoteCommand(message).then((result) => {
+        sendResponse(result);
+      });
+      return true;
+    }
+
+    if (message.type === 'GET_VIDEO_STATE') {
+      if (!IS_TOP_FRAME) {
+        return false;
+      }
+      getVideoStateResponse().then((result) => {
+        sendResponse(result);
+      });
+      return true;
+    }
+
+    // Top-frame only UI and drawer handlers
+    if (!IS_TOP_FRAME) {
       return false;
     }
 
@@ -1008,7 +1646,7 @@
 
     if (message.type === 'HIDE_DRAWER') {
       if (drawerContainer) {
-        setDrawerCollapsed(true);
+        setDrawerCollapsed(true, { persist: true });
       }
       sendResponse({ ok: true, collapsed: true });
       return false;
@@ -1018,7 +1656,7 @@
       if (!drawerContainer || !document.contains(drawerContainer)) {
         ensureDrawer();
       }
-      setDrawerCollapsed(false);
+      setDrawerCollapsed(false, { persist: true });
       sendResponse({ ok: true, collapsed: false });
       return false;
     }
@@ -1027,18 +1665,6 @@
       spawnEmojiReaction(message.emoji);
       sendResponse({ ok: true });
       return false;
-    }
-
-    if (message.type === 'GET_VIDEO_STATE') {
-      sendResponse(getVideoStateResponse());
-      return false;
-    }
-
-    if (message.type === 'REMOTE_VIDEO_COMMAND') {
-      applyRemoteCommand(message).then((result) => {
-        sendResponse(result);
-      });
-      return true;
     }
 
     if (message.type === 'SET_CAPTION' || message.type === 'RENDER_CAPTION') {
@@ -1053,54 +1679,108 @@
       return false;
     }
 
+    if (message.type === 'CHILD_FRAME_VIDEO_EVENT') {
+      if (drawerIframe && drawerIframe.contentWindow) {
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          ...message,
+          type: 'VIDEO_EVENT',
+        });
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'TAB_URL_CHANGED') {
+      notifyUrlChange(message.url || window.location.href, message.title || document.title);
+      sendResponse({ ok: true });
+      return false;
+    }
+
     return false;
   });
 
-  // Initial detection and reactive observers for YouTube SPA / dynamic HTML5 players.
-  ensureOverlayStyles();
-  ensureEmojiLayer();
-  attachToBestVideo();
+  // --- Universal SPA Navigation Detection (Top Frame) ---
 
-  const observer = new MutationObserver(() => {
-    scheduleVideoScan();
-  });
-
-  const observerRoot = document.body || document.documentElement;
-  if (observerRoot) {
-    observer.observe(observerRoot, {
-      childList: true,
-      subtree: true,
-    });
-  }
-
-  function handleFullscreenChange() {
-    ensureEmojiLayer();
-    if (activeVideo) {
-      ensureCaptionBox(activeVideo);
-      scheduleViewportReposition();
+  function notifyUrlChange(explicitUrl = '', explicitTitle = '') {
+    if (!IS_TOP_FRAME) {
+      return;
     }
-  }
+    scheduleMediaScan();
+    if (navNotifyTimer) {
+      clearTimeout(navNotifyTimer);
+    }
+    navNotifyTimer = setTimeout(() => {
+      navNotifyTimer = null;
+      const currentUrl = explicitUrl || window.location.href;
+      if (!currentUrl || currentUrl === lastNotifiedUrl) {
+        return;
+      }
+      lastNotifiedUrl = currentUrl;
+      lastObservedHref = currentUrl;
 
-  function handlePageNavigation() {
-    scheduleVideoScan();
-    setTimeout(() => {
       const payload = {
         type: 'VIDEO_URL_CHANGED',
-        url: window.location.href,
-        title: document.title || window.location.hostname,
+        url: currentUrl,
+        title: explicitTitle || document.title || window.location.hostname,
       };
       if (drawerIframe && drawerIframe.contentWindow) {
         postMessageToIframe({ source: 'wt-drawer-host', ...payload });
       }
       safeSendMessage(payload);
-    }, 200);
+    }, 250);
   }
 
-  window.addEventListener('yt-navigate-finish', handlePageNavigation);
-  window.addEventListener('popstate', handlePageNavigation);
-  window.addEventListener('hashchange', handlePageNavigation);
-  window.addEventListener('resize', scheduleViewportReposition, { passive: true });
-  window.addEventListener('scroll', scheduleViewportReposition, { passive: true });
-  document.addEventListener('fullscreenchange', handleFullscreenChange);
-  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+  function handlePageNavigation() {
+    notifyUrlChange(window.location.href, document.title);
+  }
+
+  // --- Observers & Bootstrapping ---
+
+  const mediaObserver = new MutationObserver(() => {
+    scheduleMediaScan();
+    if (IS_TOP_FRAME && window.location.href !== lastObservedHref) {
+      lastObservedHref = window.location.href;
+      handlePageNavigation();
+    }
+  });
+
+  const observerRoot = document.documentElement || document.body;
+  if (observerRoot) {
+    mediaObserver.observe(observerRoot, {
+      childList: true,
+      subtree: true,
+    });
+  }
+
+  // Capture-phase listeners catch dynamically attached or Shadow DOM media activation immediately.
+  document.addEventListener('play', scheduleMediaScan, true);
+  document.addEventListener('loadedmetadata', scheduleMediaScan, true);
+
+  attachToBestMedia();
+
+  if (IS_TOP_FRAME) {
+    ensureOverlayStyles();
+    ensureEmojiLayer();
+    restoreSessionDrawerState();
+
+    function handleFullscreenChange() {
+      ensureEmojiLayer();
+      ensureCaptionBox(activeMedia);
+      scheduleViewportReposition();
+    }
+
+    window.addEventListener('yt-navigate-finish', handlePageNavigation);
+    window.addEventListener('popstate', handlePageNavigation);
+    window.addEventListener('hashchange', handlePageNavigation);
+    if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+      window.navigation.addEventListener('navigate', () => {
+        setTimeout(handlePageNavigation, 80);
+      });
+    }
+    window.addEventListener('resize', scheduleViewportReposition, { passive: true });
+    window.addEventListener('scroll', scheduleViewportReposition, { passive: true });
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+  }
 })();

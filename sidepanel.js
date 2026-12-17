@@ -14,6 +14,10 @@
   const CONNECT_TIMEOUT_MS = 15000;
   const SIGNALING_RECONNECT_TIMEOUT_MS = 8000;
   const MAX_HOST_ID_RETRIES = 3;
+  const MAX_REJOIN_RETRIES = 6;
+  const REJOIN_RETRY_BASE_MS = 700;
+  const MAX_GUEST_RECONNECT_RETRIES = 6;
+  const GUEST_RECONNECT_DELAY_MS = 1500;
   const PARENT_POSTMESSAGE_TIMEOUT_MS = 1200;
   const isEmbeddedInDrawer = Boolean(window.parent && window.parent !== window);
 
@@ -106,9 +110,11 @@
   let role = null; // 'host' | 'guest' | null
   let currentRoomId = null;
   let activeTabId = null;
+  let hostTabId = null;
   let displayName = generateDefaultName();
   let isCleaningUp = false;
   let connectTimeoutId = null;
+  let reconnectTimer = null;
   let copyResetTimer = null;
   let pendingGuestConn = null;
   let roomPeerNames = [];
@@ -117,6 +123,7 @@
   let isDrawerCollapsed = false;
   let hasAutoCollapsedOnConnect = false;
   let parentReqCounter = 0;
+  let lastSharedVideoUrl = '';
 
   /** @type {Map<string, (response: any) => void>} */
   const pendingParentRequests = new Map();
@@ -385,10 +392,90 @@
     }
   }
 
-  function cleanupPeer() {
+  function clearReconnectTimer() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  async function saveRoomSession(roomIdToSave, roleToSave) {
+    if (!roomIdToSave || !roleToSave) {
+      return;
+    }
+    const patch = {
+      roomId: roomIdToSave,
+      role: roleToSave,
+    };
+    if (isEmbeddedInDrawer && typeof hostTabId === 'number') {
+      patch.sessionTabId = hostTabId;
+    } else if (!isEmbeddedInDrawer) {
+      patch.sessionTabId = null;
+    }
+    try {
+      await chrome.storage.session.set(patch);
+    } catch (_err) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'SET_SESSION_STATE', ...patch });
+      } catch (_msgErr) {
+        // Ignore session persistence failures.
+      }
+    }
+  }
+
+  async function clearRoomSession() {
+    clearReconnectTimer();
+    lastSharedVideoUrl = '';
+    try {
+      await chrome.storage.session.remove(['roomId', 'role', 'lastSharedUrl']);
+    } catch (_err) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'CLEAR_SESSION_ROOM' });
+      } catch (_msgErr) {
+        // Ignore session clear failures.
+      }
+    }
+  }
+
+  async function saveLastSharedUrl(url) {
+    lastSharedVideoUrl = url || '';
+    try {
+      await chrome.storage.session.set({ lastSharedUrl: lastSharedVideoUrl });
+    } catch (_err) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'SET_SESSION_STATE', lastSharedUrl: lastSharedVideoUrl });
+      } catch (_msgErr) {
+        // Ignore session persistence failures.
+      }
+    }
+  }
+
+  async function resolveHostTabContext() {
+    if (!isEmbeddedInDrawer) {
+      const tab = await getCurrentActiveTab();
+      if (tab && typeof tab.id === 'number') {
+        activeTabId = tab.id;
+      }
+      return;
+    }
+    try {
+      const info = await chrome.runtime.sendMessage({ type: 'GET_CURRENT_TAB_INFO' });
+      if (info && info.ok && typeof info.tabId === 'number') {
+        hostTabId = info.tabId;
+        activeTabId = info.tabId;
+      }
+    } catch (_err) {
+      // Ignore tab info failures.
+    }
+  }
+
+  function cleanupPeer({ preserveReconnect = false } = {}) {
     isCleaningUp = true;
     hasAutoCollapsedOnConnect = false;
     clearConnectTimeout();
+    if (!preserveReconnect) {
+      clearReconnectTimer();
+    }
     stopCall({ notifyPeers: false });
 
     if (pendingGuestConn) {
@@ -476,7 +563,37 @@
           return { ok: true };
         }
       }
-      if (message.type === 'GET_VIDEO_STATE' || message.type === 'REMOTE_VIDEO_COMMAND') {
+    }
+
+    let targetTabId = null;
+    if (isEmbeddedInDrawer) {
+      if (hostTabId === null) {
+        await resolveHostTabContext();
+      }
+      targetTabId = hostTabId;
+    } else {
+      const tab = await getCurrentActiveTab();
+      if (!tab || typeof tab.id !== 'number') {
+        activeTabId = null;
+        return { ok: false, error: 'NO_TAB' };
+      }
+      activeTabId = tab.id;
+      targetTabId = tab.id;
+    }
+
+    if (message && message.type === 'GET_VIDEO_STATE') {
+      try {
+        const bgState = await chrome.runtime.sendMessage({
+          type: 'TAB_GET_VIDEO_STATE',
+          tabId: targetTabId,
+        });
+        if (bgState) {
+          return bgState;
+        }
+      } catch (_err) {
+        // Fallback below.
+      }
+      if (isEmbeddedInDrawer) {
         const directResponse = await sendParentVideoRequest(message);
         if (directResponse) {
           return directResponse;
@@ -484,35 +601,40 @@
       }
     }
 
-    const tab = await getCurrentActiveTab();
-    if (!tab || typeof tab.id !== 'number') {
-      activeTabId = null;
+    if (message && message.type === 'REMOTE_VIDEO_COMMAND') {
+      try {
+        const bgCmdRes = await chrome.runtime.sendMessage({
+          type: 'TAB_REMOTE_VIDEO_COMMAND',
+          tabId: targetTabId,
+          command: message,
+        });
+        if (bgCmdRes) {
+          return bgCmdRes;
+        }
+      } catch (_err) {
+        // Fallback below.
+      }
+      if (isEmbeddedInDrawer) {
+        const directResponse = await sendParentVideoRequest(message);
+        if (directResponse) {
+          return directResponse;
+        }
+      }
+    }
+
+    if (typeof targetTabId !== 'number') {
       return { ok: false, error: 'NO_TAB' };
     }
 
-    activeTabId = tab.id;
-
     try {
-      const response = await chrome.tabs.sendMessage(tab.id, message);
+      const response = await chrome.tabs.sendMessage(targetTabId, message);
       return response || { ok: true };
     } catch (_err) {
-      if (!isInjectableUrl(tab.url)) {
-        return { ok: false, error: 'UNSUPPORTED_TAB' };
-      }
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ['content.js'],
-        });
-        const retryResponse = await chrome.tabs.sendMessage(tab.id, message);
-        return retryResponse || { ok: true };
-      } catch (injectErr) {
-        return {
-          ok: false,
-          error: 'INJECT_FAILED',
-          message: injectErr ? injectErr.message : 'Unable to reach page video script.',
-        };
-      }
+      return {
+        ok: false,
+        error: 'INJECT_FAILED',
+        message: 'Unable to reach page media script.',
+      };
     }
   }
 
@@ -536,6 +658,11 @@
     return res;
   }
 
+  function formatPlaybackRate(rate) {
+    const clean = Number.isFinite(rate) && rate > 0 ? Number(rate.toFixed(2)) : 1;
+    return `${clean}x`;
+  }
+
   async function applyIncomingVideoSync(payload) {
     const actor = payload.senderName || 'Peer';
     const actionLabel =
@@ -545,7 +672,9 @@
           ? 'Paused'
           : payload.action === 'seek'
             ? 'Seeked'
-            : 'Synced';
+            : payload.action === 'ratechange'
+              ? `Speed ${formatPlaybackRate(payload.playbackRate)}`
+              : 'Synced';
 
     if (!isAutoSyncEnabled && !payload.force) {
       syncActivityTextEl.textContent = `${actor}: ${actionLabel} · ${formatDuration(payload.currentTime)} (auto-sync off)`;
@@ -557,6 +686,7 @@
       action: payload.action,
       currentTime: payload.currentTime,
       paused: payload.paused,
+      playbackRate: payload.playbackRate,
     });
 
     syncActivityTextEl.textContent = `${actor}: ${actionLabel} · ${formatDuration(payload.currentTime)}`;
@@ -1624,9 +1754,15 @@
           action: 'sync',
           currentTime: data.videoState.currentTime,
           paused: data.videoState.paused,
+          playbackRate: data.videoState.playbackRate,
           senderName: sanitizeName(data.hostName) || 'Host',
         });
       }
+      return;
+    }
+
+    if (data.type === 'ROOM_CLOSED') {
+      sourceConn.__wtRoomClosed = true;
       return;
     }
 
@@ -1798,6 +1934,28 @@
           peers: getHostPeerNamesList(),
           videoState: videoState && videoState.hasVideo ? videoState : null,
         });
+        if (
+          isAutoSyncEnabled &&
+          videoState &&
+          videoState.hasVideo &&
+          isInjectableUrl(videoState.url) &&
+          lastSharedVideoUrl &&
+          videoState.url !== lastSharedVideoUrl
+        ) {
+          saveLastSharedUrl(videoState.url);
+          const sharePayload = {
+            type: 'SHARE_VIDEO',
+            url: videoState.url,
+            title: videoState.title || videoState.url,
+            currentTime: Number.isFinite(videoState.currentTime) ? videoState.currentTime : 0,
+            paused: Boolean(videoState.paused),
+            hasVideo: true,
+            senderName: displayName,
+            timestamp: Date.now(),
+          };
+          broadcastToPeers(sharePayload);
+          appendSystemMessage(`Auto-shared "${sharePayload.title}" with room.`);
+        }
       }
     });
 
@@ -1852,22 +2010,29 @@
     );
   }
 
-  function createRoom(attempt = 0) {
+  function createRoom(attempt = 0, fixedRoomId = null) {
     if (typeof window.Peer !== 'function') {
       showAlert('PeerJS failed to load locally. Reload the extension and try again.');
       setStatusBadge('error', 'PeerJS missing');
       return;
     }
 
+    const isRejoin = Boolean(fixedRoomId);
     hideAlert();
-    cleanupPeer();
+    cleanupPeer({ preserveReconnect: isRejoin });
     persistDisplayName(displayNameInput.value);
     setLobbyBusy(true);
-    setStatusBadge('connecting', 'Creating');
+    setStatusBadge('connecting', isRejoin ? 'Reopening' : 'Creating');
 
-    const candidateRoomId = generateRoomId();
+    const candidateRoomId = fixedRoomId || generateRoomId();
     const hostPeer = new window.Peer(candidateRoomId, buildPeerOptions());
     peer = hostPeer;
+    if (isRejoin) {
+      role = 'host';
+      currentRoomId = candidateRoomId;
+      showActiveRoomView();
+      setStatusBadge('connecting', 'Reopening');
+    }
 
     let opened = false;
 
@@ -1875,6 +2040,16 @@
       if (peer !== hostPeer || isCleaningUp || opened) {
         return;
       }
+      if (fixedRoomId && attempt < 3) {
+        cleanupPeer({ preserveReconnect: true });
+        role = 'host';
+        currentRoomId = fixedRoomId;
+        showActiveRoomView();
+        setStatusBadge('connecting', 'Reconnecting');
+        reconnectTimer = setTimeout(() => createRoom(attempt + 1, fixedRoomId), 1200);
+        return;
+      }
+      clearRoomSession();
       cleanupPeer();
       showLobbyView();
       setStatusBadge('error', 'Timeout');
@@ -1886,13 +2061,23 @@
         return;
       }
       clearConnectTimeout();
+      clearReconnectTimer();
       opened = true;
       role = 'host';
       currentRoomId = id;
       setLobbyBusy(false);
+      saveRoomSession(id, 'host');
       showActiveRoomView();
-      appendSystemMessage(`Room ${id} created. Share the Room ID with a friend.`);
-      refreshTabVideoStatus();
+      appendSystemMessage(
+        isRejoin
+          ? `Reconnected as Host in room ${id}.`
+          : `Room ${id} created. Share the Room ID with a friend.`
+      );
+      refreshTabVideoStatus().then((st) => {
+        if (!isRejoin && !lastSharedVideoUrl && st && st.url && isInjectableUrl(st.url)) {
+          saveLastSharedUrl(st.url);
+        }
+      });
     });
 
     hostPeer.on('connection', (conn) => {
@@ -1923,8 +2108,36 @@
       if (peer !== hostPeer || isCleaningUp) {
         return;
       }
-      if (!opened && err && err.type === 'unavailable-id' && attempt < MAX_HOST_ID_RETRIES) {
-        createRoom(attempt + 1);
+      if (!opened && err && err.type === 'unavailable-id') {
+        if (fixedRoomId && attempt < MAX_REJOIN_RETRIES) {
+          cleanupPeer({ preserveReconnect: true });
+          role = 'host';
+          currentRoomId = fixedRoomId;
+          showActiveRoomView();
+          setStatusBadge('connecting', 'Reopening');
+          reconnectTimer = setTimeout(
+            () => createRoom(attempt + 1, fixedRoomId),
+            REJOIN_RETRY_BASE_MS + attempt * 400
+          );
+          return;
+        }
+        if (!fixedRoomId && attempt < MAX_HOST_ID_RETRIES) {
+          createRoom(attempt + 1);
+          return;
+        }
+      }
+      if (
+        !opened &&
+        fixedRoomId &&
+        attempt < 3 &&
+        (err?.type === 'network' || err?.type === 'server-error' || err?.type === 'socket-error')
+      ) {
+        cleanupPeer({ preserveReconnect: true });
+        role = 'host';
+        currentRoomId = fixedRoomId;
+        showActiveRoomView();
+        setStatusBadge('connecting', 'Reconnecting');
+        reconnectTimer = setTimeout(() => createRoom(attempt + 1, fixedRoomId), 1500);
         return;
       }
       // Keep active DataChannel room & video sync intact on non-fatal media/signaling errors.
@@ -1932,6 +2145,7 @@
         showAlert(describePeerError(err, candidateRoomId));
         return;
       }
+      clearRoomSession();
       cleanupPeer();
       showLobbyView();
       setStatusBadge('error', 'Error');
@@ -1939,7 +2153,8 @@
     });
   }
 
-  function joinRoom(rawRoomId) {
+  function joinRoom(rawRoomId, options = {}) {
+    const { isAutoReconnect = false, retryAttempt = 0 } = options;
     const targetRoomId = rawRoomId.trim();
     if (!targetRoomId) {
       showAlert('Enter a Room ID to join.');
@@ -1960,21 +2175,42 @@
     }
 
     hideAlert();
-    cleanupPeer();
+    cleanupPeer({ preserveReconnect: isAutoReconnect });
     persistDisplayName(displayNameInput.value);
     setLobbyBusy(true);
-    setStatusBadge('connecting', 'Joining');
+    setStatusBadge('connecting', isAutoReconnect ? 'Reconnecting' : 'Joining');
 
     const guestPeer = new window.Peer(buildPeerOptions());
     peer = guestPeer;
     role = 'guest';
     currentRoomId = targetRoomId;
+    saveRoomSession(targetRoomId, 'guest');
+    if (isAutoReconnect) {
+      showActiveRoomView();
+      setStatusBadge('connecting', 'Reconnecting');
+    }
     let hasJoinedRoom = false;
+
+    const scheduleGuestReconnect = (statusLabel = 'Reconnecting') => {
+      cleanupPeer({ preserveReconnect: true });
+      role = 'guest';
+      currentRoomId = targetRoomId;
+      showActiveRoomView();
+      setStatusBadge('connecting', statusLabel);
+      reconnectTimer = setTimeout(() => {
+        joinRoom(targetRoomId, { isAutoReconnect: true, retryAttempt: retryAttempt + 1 });
+      }, GUEST_RECONNECT_DELAY_MS);
+    };
 
     connectTimeoutId = setTimeout(() => {
       if (peer !== guestPeer || isCleaningUp) {
         return;
       }
+      if (isAutoReconnect && retryAttempt < MAX_GUEST_RECONNECT_RETRIES) {
+        scheduleGuestReconnect();
+        return;
+      }
+      clearRoomSession();
       cleanupPeer();
       showLobbyView();
       setStatusBadge('disconnected', 'Offline');
@@ -1997,6 +2233,7 @@
           return;
         }
         clearConnectTimeout();
+        clearReconnectTimer();
         pendingGuestConn = null;
         hasJoinedRoom = true;
         connections.set(conn.peer, {
@@ -2006,8 +2243,13 @@
         });
 
         setLobbyBusy(false);
+        saveRoomSession(targetRoomId, 'guest');
         showActiveRoomView();
-        appendSystemMessage(`Joined room ${targetRoomId}.`);
+        appendSystemMessage(
+          isAutoReconnect
+            ? `Reconnected to room ${targetRoomId}.`
+            : `Joined room ${targetRoomId}.`
+        );
 
         conn.send({
           type: 'HELLO',
@@ -2026,6 +2268,15 @@
           return;
         }
         const wasOpen = connections.has(conn.peer);
+        if (!conn.__wtRoomClosed && (wasOpen || isAutoReconnect) && retryAttempt < MAX_GUEST_RECONNECT_RETRIES) {
+          if (wasOpen) {
+            appendSystemMessage('Host navigating or reconnecting...');
+          }
+          scheduleGuestReconnect();
+          return;
+        }
+
+        clearRoomSession();
         cleanupPeer();
         showLobbyView();
         setStatusBadge('disconnected', 'Offline');
@@ -2069,6 +2320,18 @@
         showAlert(describePeerError(err, targetRoomId));
         return;
       }
+      const retryableErr =
+        err &&
+        (err.type === 'peer-unavailable' ||
+          err.type === 'network' ||
+          err.type === 'server-error' ||
+          err.type === 'socket-error' ||
+          err.type === 'socket-closed');
+      if (!hasJoinedRoom && isAutoReconnect && retryableErr && retryAttempt < MAX_GUEST_RECONNECT_RETRIES) {
+        scheduleGuestReconnect();
+        return;
+      }
+      clearRoomSession();
       cleanupPeer();
       showLobbyView();
       setStatusBadge('error', 'Error');
@@ -2097,8 +2360,12 @@
     }
   }
 
-  function leaveRoom() {
+  async function leaveRoom() {
     const leftRoom = currentRoomId;
+    if (role === 'host' && getOpenConnections().length > 0) {
+      broadcastToPeers({ type: 'ROOM_CLOSED' });
+    }
+    await clearRoomSession();
     cleanupPeer();
     showLobbyView();
     setStatusBadge('disconnected', 'Disconnected');
@@ -2147,6 +2414,16 @@
       if (!isInjectableUrl(url)) {
         return;
       }
+      if (isEmbeddedInDrawer && typeof hostTabId === 'number' && chrome.tabs && chrome.tabs.update) {
+        chrome.tabs.update(hostTabId, { url }).catch(() => {
+          if (chrome.tabs.create) {
+            chrome.tabs.create({ url }).catch(() => {
+              window.open(url, '_blank', 'noopener');
+            });
+          }
+        });
+        return;
+      }
       if (chrome.tabs && chrome.tabs.create) {
         chrome.tabs.create({ url }).catch(() => {
           window.open(url, '_blank', 'noopener');
@@ -2189,6 +2466,7 @@
       showAlert('Open an HTTP/HTTPS video page before sharing.');
       return;
     }
+    await saveLastSharedUrl(state.url);
     const payload = {
       type: 'SHARE_VIDEO',
       url: state.url,
@@ -2220,6 +2498,7 @@
       action: 'sync',
       currentTime: state.currentTime,
       paused: state.paused,
+      playbackRate: Number.isFinite(state.playbackRate) ? state.playbackRate : 1,
       force: true,
       senderName: displayName,
       timestamp: Date.now(),
@@ -2331,6 +2610,7 @@
       action: message.action,
       currentTime: message.currentTime,
       paused: message.paused,
+      playbackRate: Number.isFinite(message.playbackRate) ? message.playbackRate : 1,
       senderName: displayName,
       timestamp: Date.now(),
     };
@@ -2342,7 +2622,9 @@
         ? 'Played'
         : message.action === 'pause'
           ? 'Paused'
-          : 'Seeked';
+          : message.action === 'ratechange'
+            ? `Speed ${formatPlaybackRate(message.playbackRate)}`
+            : 'Seeked';
     syncActivityTextEl.textContent = `You: ${verb} · ${formatDuration(message.currentTime)}`;
   }
 
@@ -2474,20 +2756,28 @@
   sarvamApiKeyInput.addEventListener('change', () => persistSarvamApiKey(sarvamApiKeyInput.value));
   sarvamApiKeyInput.addEventListener('blur', () => persistSarvamApiKey(sarvamApiKeyInput.value));
 
-  let lastSharedVideoUrl = '';
-
   async function handleLocalUrlChange(url, title) {
-    if (!isAutoSyncEnabled || getOpenConnections().length === 0 || !isInjectableUrl(url)) {
+    if (!isInjectableUrl(url)) {
+      return;
+    }
+    let state = await refreshTabVideoStatus();
+    if (!isAutoSyncEnabled || getOpenConnections().length === 0) {
       return;
     }
     if (url === lastSharedVideoUrl) {
       return;
     }
-    const state = await refreshTabVideoStatus();
+    if (!state || !state.hasVideo) {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      if (getOpenConnections().length === 0) {
+        return;
+      }
+      state = await refreshTabVideoStatus();
+    }
     if (!state || !state.hasVideo || !isInjectableUrl(state.url) || state.url !== url) {
       return;
     }
-    lastSharedVideoUrl = url;
+    await saveLastSharedUrl(url);
     const payload = {
       type: 'SHARE_VIDEO',
       url,
@@ -2563,8 +2853,13 @@
       return false;
     }
 
-    if (message.type === 'VIDEO_URL_CHANGED') {
-      if (!isEmbeddedInDrawer && sender && sender.tab && activeTabId !== null && sender.tab.id !== activeTabId) {
+    if (message.type === 'VIDEO_URL_CHANGED' || message.type === 'TAB_URL_CHANGED') {
+      const msgTabId = typeof message.tabId === 'number' ? message.tabId : sender?.tab?.id ?? null;
+      if (isEmbeddedInDrawer) {
+        if (typeof hostTabId === 'number' && msgTabId !== null && msgTabId !== hostTabId) {
+          return false;
+        }
+      } else if (activeTabId !== null && msgTabId !== null && msgTabId !== activeTabId) {
         return false;
       }
       handleLocalUrlChange(message.url, message.title);
@@ -2576,11 +2871,17 @@
     }
 
     if (sender && sender.tab) {
-      if (sender.tab.active === false) {
-        return false;
-      }
-      if (activeTabId !== null && sender.tab.id !== activeTabId) {
-        return false;
+      if (isEmbeddedInDrawer) {
+        if (typeof hostTabId === 'number' && sender.tab.id !== hostTabId) {
+          return false;
+        }
+      } else {
+        if (sender.tab.active === false) {
+          return false;
+        }
+        if (activeTabId !== null && sender.tab.id !== activeTabId) {
+          return false;
+        }
       }
     }
 
@@ -2621,12 +2922,62 @@
     cleanupPeer();
   });
 
-  // Initialize
-  loadSavedProfile();
-  refreshTabVideoStatus();
-  refreshMediaPermissionsUI();
-  updateChatComposerState();
-  if (isEmbeddedInDrawer) {
-    postToParentDrawer({ type: 'IFRAME_READY' });
+  // Initialize & auto-rejoin saved session after page reload or cross-site navigation
+  async function initializeSidepanel() {
+    await loadSavedProfile();
+    await resolveHostTabContext();
+    await refreshTabVideoStatus();
+    await refreshMediaPermissionsUI();
+    updateChatComposerState();
+    if (isEmbeddedInDrawer) {
+      postToParentDrawer({ type: 'IFRAME_READY' });
+    }
+
+    try {
+      let session = null;
+      try {
+        session = await chrome.storage.session.get([
+          'roomId',
+          'role',
+          'drawerOpen',
+          'sessionTabId',
+          'lastSharedUrl',
+        ]);
+      } catch (_storageErr) {
+        session = null;
+      }
+      if (!session || (!session.roomId && !session.role)) {
+        const bgSession = await chrome.runtime.sendMessage({ type: 'GET_SESSION_STATE' }).catch(() => null);
+        if (bgSession && bgSession.ok) {
+          session = bgSession;
+        }
+      }
+
+      if (session && typeof session.lastSharedUrl === 'string') {
+        lastSharedVideoUrl = session.lastSharedUrl;
+      }
+
+      const savedRoomId = session && typeof session.roomId === 'string' ? session.roomId.trim() : '';
+      const savedRole =
+        session && (session.role === 'host' || session.role === 'guest') ? session.role : null;
+      const savedTabId =
+        session && typeof session.sessionTabId === 'number' ? session.sessionTabId : null;
+
+      const matchesContext = isEmbeddedInDrawer
+        ? savedTabId === null || (typeof hostTabId === 'number' && savedTabId === hostTabId)
+        : savedTabId === null;
+
+      if (savedRoomId && savedRole && matchesContext) {
+        if (savedRole === 'host') {
+          createRoom(0, savedRoomId);
+        } else {
+          joinRoom(savedRoomId, { isAutoReconnect: true, retryAttempt: 0 });
+        }
+      }
+    } catch (_err) {
+      // Ignore transient session restoration failures.
+    }
   }
+
+  initializeSidepanel();
 })();

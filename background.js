@@ -1,33 +1,298 @@
 /** WatchTogether Live MV3 service worker. */
 const OFFSCREEN_PATH = 'offscreen.html';
 const SARVAM_KEY = 'wt_sarvam_api_key';
+const SESSION_KEYS = ['roomId', 'role', 'drawerOpen', 'sessionTabId', 'lastSharedUrl'];
+const STATE_QUERY_TIMEOUT_MS = 280;
+const STATE_MULTI_FRAME_GRACE_MS = 75;
+const COMMAND_TIMEOUT_MS = 380;
+const NETFLIX_COMMAND_TIMEOUT_MS = 550;
 
-function configureSidePanelBehavior() {
+// Short-lived in-flight RPC collectors (held only for <= 550ms per request).
+const pendingStateQueries = new Map();
+const pendingCommandRequests = new Map();
+
+function configureExtensionEnvironment() {
   if (chrome.sidePanel?.setPanelBehavior) {
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((error) => {
       console.error('[WatchTogether] Failed to set sidePanel behavior:', error);
     });
   }
+  if (chrome.storage?.session?.setAccessLevel) {
+    chrome.storage.session
+      .setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })
+      .catch((error) => {
+        console.warn('[WatchTogether] Failed to set session storage access level:', error);
+      });
+  }
 }
 
-chrome.runtime.onInstalled.addListener(configureSidePanelBehavior);
-chrome.runtime.onStartup.addListener(configureSidePanelBehavior);
-configureSidePanelBehavior();
+chrome.runtime.onInstalled.addListener(configureExtensionEnvironment);
+chrome.runtime.onStartup.addListener(configureExtensionEnvironment);
+configureExtensionEnvironment();
+
+function isInjectableHttpUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+function isNetflixUrl(url) {
+  return typeof url === 'string' && /^https:\/\/www\.netflix\.com\//i.test(url);
+}
+
+async function ensureContentInjected(tabId, tabUrl = '') {
+  if (!chrome.scripting?.executeScript) {
+    return;
+  }
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['content.js'],
+    });
+  } catch (_allFramesErr) {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js'],
+    });
+  }
+  if (isNetflixUrl(tabUrl)) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['netflix-bridge.js'],
+        world: 'MAIN',
+      });
+    } catch (_netflixErr) {
+      // Main world bridge may already be injected via manifest.
+    }
+  }
+}
+
+async function resolveTargetTab(explicitTabId, sender) {
+  if (typeof explicitTabId === 'number') {
+    try {
+      const tab = await chrome.tabs.get(explicitTabId);
+      if (tab && typeof tab.id === 'number') {
+        return tab;
+      }
+    } catch (_err) {
+      return null;
+    }
+  }
+  if (sender && sender.tab && typeof sender.tab.id === 'number') {
+    return sender.tab;
+  }
+  try {
+    const winTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (winTabs[0]) {
+      return winTabs[0];
+    }
+  } catch (_err) {
+    // Fallback below.
+  }
+  const anyTabs = await chrome.tabs.query({ active: true });
+  return anyTabs[0] || null;
+}
+
+function scoreMediaCandidate(state) {
+  if (!state || !state.hasVideo) {
+    return -1;
+  }
+  let score = 0;
+  if (state.isNetflix) score += 10000;
+  if (!state.paused) score += 2000;
+  if (state.mediaType === 'video' && (state.area || 0) >= 100 * 60) score += 1000;
+  if (state.isLive || (typeof state.duration === 'number' && state.duration > 5)) score += 500;
+  if (state.mediaType === 'video') score += 200;
+  if (!state.isSpotifyFallback) score += 100;
+  if (state.isTopFrame) score += 10;
+  if (typeof state.area === 'number' && Number.isFinite(state.area)) {
+    score += Math.min(500, Math.round(state.area / 1000));
+  }
+  return score;
+}
+
+function finalizeStateQuery(requestId) {
+  const entry = pendingStateQueries.get(requestId);
+  if (!entry) {
+    return;
+  }
+  pendingStateQueries.delete(requestId);
+  clearTimeout(entry.maxTimer);
+  if (entry.graceTimer) {
+    clearTimeout(entry.graceTimer);
+  }
+
+  let best = null;
+  let bestScore = -1;
+  for (const candidate of entry.candidates) {
+    const score = scoreMediaCandidate(candidate);
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+
+  if (best && best.hasVideo) {
+    entry.resolve({
+      ...best,
+      ok: true,
+      url: entry.tab.url || best.url || '',
+      title: entry.tab.title || best.title || '',
+    });
+    return;
+  }
+
+  entry.resolve({
+    ok: true,
+    hasVideo: false,
+    url: entry.tab.url || '',
+    title: entry.tab.title || '',
+  });
+}
+
+async function queryTabVideoState(explicitTabId, sender) {
+  const tab = await resolveTargetTab(explicitTabId, sender);
+  if (!tab || typeof tab.id !== 'number') {
+    return { ok: false, error: 'NO_TAB' };
+  }
+  if (!isInjectableHttpUrl(tab.url)) {
+    return { ok: false, error: 'UNSUPPORTED_TAB' };
+  }
+
+  const requestId = `wt-state-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const resultPromise = new Promise((resolve) => {
+    const maxTimer = setTimeout(() => {
+      finalizeStateQuery(requestId);
+    }, STATE_QUERY_TIMEOUT_MS);
+
+    pendingStateQueries.set(requestId, {
+      tab,
+      candidates: [],
+      resolve,
+      maxTimer,
+      graceTimer: null,
+    });
+  });
+
+  try {
+    await chrome.tabs.sendMessage(tab.id, { type: 'WT_FRAME_GET_STATE', wtRequestId: requestId });
+  } catch (_err) {
+    try {
+      await ensureContentInjected(tab.id, tab.url);
+      await chrome.tabs.sendMessage(tab.id, { type: 'WT_FRAME_GET_STATE', wtRequestId: requestId });
+    } catch (injectErr) {
+      const entry = pendingStateQueries.get(requestId);
+      if (entry) {
+        pendingStateQueries.delete(requestId);
+        clearTimeout(entry.maxTimer);
+        if (entry.graceTimer) clearTimeout(entry.graceTimer);
+      }
+      return {
+        ok: false,
+        error: 'INJECT_FAILED',
+        message: injectErr ? injectErr.message : 'Unable to reach page media script.',
+      };
+    }
+  }
+
+  return resultPromise;
+}
+
+function finalizeCommandRequest(requestId) {
+  const entry = pendingCommandRequests.get(requestId);
+  if (!entry) {
+    return;
+  }
+  pendingCommandRequests.delete(requestId);
+  clearTimeout(entry.timer);
+
+  if (entry.succeeded) {
+    entry.resolve({ ok: true });
+    return;
+  }
+  if (entry.bestError) {
+    entry.resolve(entry.bestError);
+    return;
+  }
+  entry.resolve({
+    ok: false,
+    error: 'NO_VIDEO',
+    message: 'No media element found on active page.',
+  });
+}
+
+function getCommandErrorPriority(errorCode) {
+  if (errorCode === 'AUTOPLAY_BLOCKED') return 3;
+  if (errorCode === 'PLAYBACK_ERROR') return 2;
+  if (errorCode === 'NO_VIDEO') return 1;
+  return 0;
+}
+
+async function sendTabRemoteVideoCommand(explicitTabId, command, sender) {
+  const tab = await resolveTargetTab(explicitTabId, sender);
+  if (!tab || typeof tab.id !== 'number') {
+    return { ok: false, error: 'NO_TAB' };
+  }
+  if (!isInjectableHttpUrl(tab.url)) {
+    return { ok: false, error: 'UNSUPPORTED_TAB' };
+  }
+
+  const requestId = `wt-cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const timeoutMs = isNetflixUrl(tab.url) ? NETFLIX_COMMAND_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
+
+  const resultPromise = new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      finalizeCommandRequest(requestId);
+    }, timeoutMs);
+
+    pendingCommandRequests.set(requestId, {
+      resolve,
+      timer,
+      succeeded: false,
+      bestError: null,
+    });
+  });
+
+  const payload = {
+    ...command,
+    type: 'REMOTE_VIDEO_COMMAND',
+    wtRequestId: requestId,
+  };
+
+  try {
+    await chrome.tabs.sendMessage(tab.id, payload);
+  } catch (_err) {
+    try {
+      await ensureContentInjected(tab.id, tab.url);
+      await chrome.tabs.sendMessage(tab.id, payload);
+    } catch (injectErr) {
+      const entry = pendingCommandRequests.get(requestId);
+      if (entry) {
+        pendingCommandRequests.delete(requestId);
+        clearTimeout(entry.timer);
+      }
+      return {
+        ok: false,
+        error: 'INJECT_FAILED',
+        message: injectErr ? injectErr.message : 'Unable to reach page media script.',
+      };
+    }
+  }
+
+  return resultPromise;
+}
 
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab || typeof tab.id !== 'number') {
     return;
   }
   try {
-    await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' });
+    await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' }, { frameId: 0 });
   } catch (_err) {
-    if (/^https?:\/\//i.test(tab.url || '') && chrome.scripting?.executeScript) {
+    if (isInjectableHttpUrl(tab.url)) {
       try {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ['content.js'],
-        });
-        await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' });
+        await ensureContentInjected(tab.id, tab.url);
+        await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' }, { frameId: 0 });
       } catch (injectErr) {
         console.warn('[WatchTogether] Failed to toggle drawer on tab:', injectErr);
       }
@@ -35,8 +300,45 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo && typeof changeInfo.url === 'string' && isInjectableHttpUrl(changeInfo.url)) {
+    const title = (tab && typeof tab.title === 'string' ? tab.title : '') || '';
+    chrome.tabs
+      .sendMessage(
+        tabId,
+        {
+          type: 'TAB_URL_CHANGED',
+          url: changeInfo.url,
+          title,
+        },
+        { frameId: 0 }
+      )
+      .catch(() => {});
+
+    chrome.runtime
+      .sendMessage({
+        type: 'TAB_URL_CHANGED',
+        tabId,
+        url: changeInfo.url,
+        title,
+      })
+      .catch(() => {});
+  }
+});
+
+chrome.tabs.onRemoved.addListener(async (closedTabId) => {
+  try {
+    const data = await chrome.storage.session.get(SESSION_KEYS);
+    if (typeof data.sessionTabId === 'number' && data.sessionTabId === closedTabId) {
+      await chrome.storage.session.remove(SESSION_KEYS);
+    }
+  } catch (_err) {
+    // Ignore session cleanup errors.
+  }
+});
+
 async function ensureOffscreenDocument() {
-  if (chrome.offscreen.hasDocument && await chrome.offscreen.hasDocument()) return;
+  if (chrome.offscreen.hasDocument && (await chrome.offscreen.hasDocument())) return;
   await chrome.offscreen.createDocument({
     url: OFFSCREEN_PATH,
     reasons: ['USER_MEDIA'],
@@ -74,7 +376,7 @@ async function startTranslation(message, sender) {
 }
 
 async function stopTranslation() {
-  if (chrome.offscreen?.hasDocument && await chrome.offscreen.hasDocument()) {
+  if (chrome.offscreen?.hasDocument && (await chrome.offscreen.hasDocument())) {
     try {
       await chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' });
     } catch (_error) {
@@ -86,7 +388,7 @@ async function stopTranslation() {
 }
 
 async function updateTranslationConfig(config = {}) {
-  if (!chrome.offscreen?.hasDocument || !await chrome.offscreen.hasDocument()) {
+  if (!chrome.offscreen?.hasDocument || !(await chrome.offscreen.hasDocument())) {
     return { ok: false, error: 'Translation is not running.' };
   }
   const result = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_CONFIG', config });
@@ -95,36 +397,187 @@ async function updateTranslationConfig(config = {}) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
+
   if (message.type === 'PING_BACKGROUND') {
     sendResponse({ ok: true });
     return false;
   }
+
+  if (message.type === 'GET_CURRENT_TAB_INFO') {
+    sendResponse({
+      ok: true,
+      tabId: sender?.tab?.id ?? null,
+      url: sender?.tab?.url || '',
+      title: sender?.tab?.title || '',
+    });
+    return false;
+  }
+
+  if (message.type === 'GET_SESSION_STATE') {
+    chrome.storage.session
+      .get(SESSION_KEYS)
+      .then((stored) => {
+        sendResponse({
+          ok: true,
+          tabId: sender?.tab?.id ?? null,
+          roomId: stored.roomId || null,
+          role: stored.role || null,
+          drawerOpen: Boolean(stored.drawerOpen),
+          sessionTabId: typeof stored.sessionTabId === 'number' ? stored.sessionTabId : null,
+          lastSharedUrl: typeof stored.lastSharedUrl === 'string' ? stored.lastSharedUrl : '',
+        });
+      })
+      .catch((error) => {
+        sendResponse({ ok: false, error: error?.message || 'Failed to read session storage.' });
+      });
+    return true;
+  }
+
+  if (message.type === 'SET_SESSION_STATE') {
+    const patch = {};
+    if ('roomId' in message) patch.roomId = message.roomId || null;
+    if ('role' in message) patch.role = message.role || null;
+    if ('drawerOpen' in message) patch.drawerOpen = Boolean(message.drawerOpen);
+    if ('lastSharedUrl' in message) patch.lastSharedUrl = typeof message.lastSharedUrl === 'string' ? message.lastSharedUrl : '';
+    if ('sessionTabId' in message) {
+      patch.sessionTabId = typeof message.sessionTabId === 'number' ? message.sessionTabId : null;
+    } else if (sender?.tab && typeof sender.tab.id === 'number') {
+      patch.sessionTabId = sender.tab.id;
+    }
+
+    chrome.storage.session
+      .set(patch)
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ ok: false, error: error?.message || 'Failed to save session state.' }));
+    return true;
+  }
+
+  if (message.type === 'CLEAR_SESSION_ROOM') {
+    chrome.storage.session
+      .remove(['roomId', 'role', 'lastSharedUrl'])
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ ok: false, error: error?.message || 'Failed to clear room session.' }));
+    return true;
+  }
+
   if (message.type === 'HIDE_DRAWER' || message.type === 'OPEN_DRAWER') {
     const tabId = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab.id : null;
     if (tabId !== null) {
-      chrome.tabs.sendMessage(tabId, { type: message.type }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { type: message.type }, { frameId: 0 }).catch(() => {});
     }
     sendResponse({ ok: true });
     return false;
   }
+
+  // Relay child-iframe media events to the owning tab's top frame (for drawer iframe)
+  // scoped strictly by sender.tab.id.
+  if (message.type === 'VIDEO_EVENT') {
+    if (sender && sender.tab && typeof sender.tab.id === 'number' && sender.frameId !== 0) {
+      chrome.tabs
+        .sendMessage(
+          sender.tab.id,
+          {
+            ...message,
+            type: 'CHILD_FRAME_VIDEO_EVENT',
+            tabId: sender.tab.id,
+            frameId: sender.frameId,
+          },
+          { frameId: 0 }
+        )
+        .catch(() => {});
+    }
+    return false;
+  }
+
+  if (message.type === 'WT_FRAME_STATE_RESULT' && message.wtRequestId) {
+    const entry = pendingStateQueries.get(message.wtRequestId);
+    if (entry) {
+      entry.candidates.push({
+        ...(message.state || {}),
+        isTopFrame: sender?.frameId === 0,
+      });
+      if (message.state && message.state.hasVideo && !entry.graceTimer) {
+        entry.graceTimer = setTimeout(() => {
+          finalizeStateQuery(message.wtRequestId);
+        }, STATE_MULTI_FRAME_GRACE_MS);
+      }
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'WT_COMMAND_RESULT' && message.wtRequestId) {
+    const entry = pendingCommandRequests.get(message.wtRequestId);
+    if (entry) {
+      const res = message.result || { ok: false, error: 'NO_VIDEO' };
+      if (res.ok) {
+        entry.succeeded = true;
+        finalizeCommandRequest(message.wtRequestId);
+      } else {
+        const currentPriority = getCommandErrorPriority(entry.bestError?.error);
+        const nextPriority = getCommandErrorPriority(res.error);
+        if (nextPriority > currentPriority) {
+          entry.bestError = res;
+        }
+      }
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'TAB_GET_VIDEO_STATE') {
+    queryTabVideoState(message.tabId, sender)
+      .then(sendResponse)
+      .catch((error) => {
+        sendResponse({
+          ok: false,
+          error: 'STATE_QUERY_FAILED',
+          message: error ? error.message : 'Failed to inspect tab media state.',
+        });
+      });
+    return true;
+  }
+
+  if (message.type === 'TAB_REMOTE_VIDEO_COMMAND') {
+    sendTabRemoteVideoCommand(message.tabId, message.command || message, sender)
+      .then(sendResponse)
+      .catch((error) => {
+        sendResponse({
+          ok: false,
+          error: 'PLAYBACK_ERROR',
+          message: error ? error.message : 'Failed to relay remote media command.',
+        });
+      });
+    return true;
+  }
+
   if (message.type === 'START_TRANSLATION') {
-    startTranslation(message, sender).then(sendResponse).catch((error) => {
-      console.error('[WatchTogether] Failed to start translation:', error);
-      sendResponse({ ok: false, error: error.message || 'Failed to start live translation.' });
-    });
+    startTranslation(message, sender)
+      .then(sendResponse)
+      .catch((error) => {
+        console.error('[WatchTogether] Failed to start translation:', error);
+        sendResponse({ ok: false, error: error.message || 'Failed to start live translation.' });
+      });
     return true;
   }
+
   if (message.type === 'STOP_TRANSLATION') {
-    stopTranslation().then(sendResponse).catch((error) => {
-      sendResponse({ ok: false, error: error.message || 'Failed to stop live translation.' });
-    });
+    stopTranslation()
+      .then(sendResponse)
+      .catch((error) => {
+        sendResponse({ ok: false, error: error.message || 'Failed to stop live translation.' });
+      });
     return true;
   }
+
   if (message.type === 'UPDATE_TRANSLATION_CONFIG') {
-    updateTranslationConfig(message.config).then(sendResponse).catch((error) => {
-      sendResponse({ ok: false, error: error.message || 'Failed to update translation settings.' });
-    });
+    updateTranslationConfig(message.config)
+      .then(sendResponse)
+      .catch((error) => {
+        sendResponse({ ok: false, error: error.message || 'Failed to update translation settings.' });
+      });
     return true;
   }
+
   return false;
 });
