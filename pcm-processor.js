@@ -1,89 +1,62 @@
-/**
- * WatchTogether Live — AudioWorklet PCM Processor
- * Consumes the captured tab audio, resamples it to 16kHz mono, converts it to
- * linear16 (Int16) PCM, and posts ~100ms chunks to the offscreen document so
- * they can be base64-encoded and streamed to the Sarvam realtime WebSocket.
- *
- * The AudioContext is normally created with sampleRate=16000 (ratio 1), but
- * this processor also resamples itself if the context fell back to the
- * device's native rate.
- */
-
-const TARGET_SAMPLE_RATE = 16000;
-const CHUNK_SAMPLES = 1600; // ~100ms of audio at 16kHz
-
-class WtPcmProcessor extends AudioWorkletProcessor {
+/** Downmixes tab audio to mono PCM16 at 16 kHz and passes original audio through. */
+class PCMProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.ratio = sampleRate / TARGET_SAMPLE_RATE;
-    this.frac = 0; // fractional read position inside the current block
-    this.prev = 0; // last sample of the previous block (for interpolation)
-    this.outBuffer = [];
-    this.running = false;
-
-    this.port.onmessage = (event) => {
-      const data = event.data || {};
-      if (data.command === 'start') {
-        this.running = true;
-      } else if (data.command === 'stop') {
-        this.running = false;
-        this.outBuffer.length = 0;
-      }
-    };
+    this.targetRate = 16000;
+    this.ratio = sampleRate / this.targetRate;
+    this.sourceFrames = 0;
+    this.bucketSum = 0;
+    this.bucketCount = 0;
+    this.pcmChunk = [];
+    this.chunkSamples = 1600; // 100 ms at 16 kHz; below Sarvam's frame limit.
   }
 
-  process(inputs) {
-    if (!this.running) {
-      return true;
+  emitChunk() {
+    if (!this.pcmChunk.length) return;
+    const pcm = new Int16Array(this.pcmChunk);
+    const bytes = new Uint8Array(pcm.buffer);
+    let binary = '';
+    const step = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + step, bytes.length)));
     }
+    this.port.postMessage({ type: 'PCM_CHUNK', data: btoa(binary) });
+    this.pcmChunk = [];
+  }
 
+  process(inputs, outputs) {
     const input = inputs[0];
-    if (!input || input.length === 0) {
-      return true;
+    const output = outputs[0];
+    if (!input?.length || !input[0]?.length) return true;
+
+    const frames = input[0].length;
+    // Pass every input channel to the output so capturing audio does not mute playback.
+    for (let channel = 0; channel < output.length; channel += 1) {
+      const sourceChannel = input[Math.min(channel, input.length - 1)];
+      if (sourceChannel) output[channel].set(sourceChannel);
+      else output[channel].fill(0);
     }
 
-    // Downmix to mono by taking the first channel of the tab audio.
-    const channel = input[0];
-    if (!channel || channel.length === 0) {
-      return true;
-    }
+    for (let frame = 0; frame < frames; frame += 1) {
+      let mono = 0;
+      for (let channel = 0; channel < input.length; channel += 1) mono += input[channel][frame] || 0;
+      mono /= input.length;
+      this.bucketSum += mono;
+      this.bucketCount += 1;
+      this.sourceFrames += 1;
 
-    const blockLength = channel.length;
-    let pos = this.frac;
-
-    while (pos < blockLength) {
-      const index = Math.floor(pos);
-      const t = pos - index;
-      const s0 = index === 0 ? this.prev : channel[index - 1];
-      const s1 = channel[index];
-      // Linear interpolation between neighbouring input samples. When t is
-      // exactly 0 (16kHz context, ratio = 1) this passes s1 through untouched.
-      const sample = t === 0 ? s1 : s0 + (s1 - s0) * t;
-      this.outBuffer.push(sample);
-      pos += this.ratio;
-    }
-
-    this.frac = pos - blockLength;
-    this.prev = channel[blockLength - 1];
-
-    // Emit full ~100ms chunks as Int16 (linear16) PCM buffers.
-    while (this.outBuffer.length >= CHUNK_SAMPLES) {
-      const chunk = this.outBuffer.splice(0, CHUNK_SAMPLES);
-      const int16 = new Int16Array(chunk.length);
-      for (let i = 0; i < chunk.length; i += 1) {
-        let s = chunk[i];
-        if (s < -1) {
-          s = -1;
-        } else if (s > 1) {
-          s = 1;
-        }
-        int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      if (this.sourceFrames + 1e-6 >= this.ratio) {
+        const average = this.bucketSum / this.bucketCount;
+        const sample = Math.max(-1, Math.min(1, average));
+        this.pcmChunk.push(sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff));
+        this.sourceFrames -= this.ratio;
+        this.bucketSum = 0;
+        this.bucketCount = 0;
+        if (this.pcmChunk.length >= this.chunkSamples) this.emitChunk();
       }
-      this.port.postMessage({ pcm: int16.buffer, sampleRate: TARGET_SAMPLE_RATE }, [int16.buffer]);
     }
-
     return true;
   }
 }
 
-registerProcessor('wt-pcm-processor', WtPcmProcessor);
+registerProcessor('pcm-processor', PCMProcessor);

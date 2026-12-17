@@ -11,16 +11,17 @@ All project files live at the root of the extension directory:
 ### Phase 1 (Implemented)
 - `AGENTS.md` — Project architecture, permissions, message contracts, and engineering rules.
 - `manifest.json` — MV3 extension manifest declaring permissions, side panel, service worker, and content scripts.
-- `background.js` — MV3 service worker configuring action-click side panel opening (`sidePanel.setPanelBehavior`), handling background runtime messages, and brokering `tabCapture` streamIds to the offscreen document.
+- `background.js` — MV3 service worker configuring action-click side panel opening (`sidePanel.setPanelBehavior`) and handling background runtime messages.
 - `content.js` — Content script injected on web pages (`http://*/*`, `https://*/*`) to detect the primary `<video>` element (YouTube / HTML5), synchronize `play`/`pause`/`seeked` events with a `350ms` `isRemoteAction` lock, and inject `#wt-live-captions`.
 - `sidepanel.html` — Side panel UI markup (CSP-compliant, no inline scripts/handlers).
-- `sidepanel.js` — Side panel controller managing PeerJS DataChannel rooms (Host/Guest), connection status badge, live chat, `chrome.storage.local` persistence, tab/content-script messaging, and Live Translate orchestration.
+- `sidepanel.js` — Side panel controller managing PeerJS DataChannel rooms (Host/Guest), connection status badge, live chat, `chrome.storage.local` persistence, and tab/content-script messaging.
 - `styles.css` — Dark-themed stylesheet for the side panel UI.
 - `peerjs.min.js` — Locally bundled PeerJS library (`1.5.5`, UMD build exposing `window.Peer`).
 
-### Phase 3 (Implemented)
-- `offscreen.html` / `offscreen.js` — MV3 Offscreen Document capturing tab audio via the `tabCapture` streamId, routing it to `AudioContext.destination` (movie stays audible), streaming 16kHz mono `linear16` PCM (~100ms chunks, base64) to the Sarvam realtime WebSocket (`wss://api.sarvam.ai/speech-to-text-realtime/ws`, `saaras:v4`, `mode=translate`, API key passed as the `api-subscription-key.<key>` WebSocket subprotocol), and translating final transcripts into casual Tagalog subtitles via Sarvam Chat Completions (`https://api.sarvam.ai/v2/chat/completions`, model `gemma4`). English subtitle mode skips the LLM and displays saaras's translated English directly.
-- `pcm-processor.js` — `AudioWorkletProcessor` (`wt-pcm-processor`) that resamples tab audio to 16kHz mono and emits Int16 PCM chunks (~1600 samples ≈ 100ms).
+### Future Phases (Planned)
+- `permissions.html` / `permissions.js` — Dedicated extension page for requesting media/microphone permissions if needed.
+- `offscreen.html` / `offscreen.js` — MV3 Offscreen Document for `tabCapture` audio capture and WebAudio/WebSocket streaming.
+- `pcm-processor.js` — `AudioWorkletProcessor` for streaming PCM audio frames.
 
 ## Manifest V3 Configuration & Permissions
 Declared in `manifest.json`:
@@ -58,30 +59,12 @@ Declared in `manifest.json`:
 6. `CLEAR_CAPTION` (**`sidepanel.js` → `content.js`** via `chrome.tabs.sendMessage`)
    - Purpose: Clears and hides `#wt-live-captions`. Responds `{ ok: true }`.
 
-### Live Translate Messages (Phase 3: `sidepanel.js` ↔ `background.js` ↔ `offscreen.js`)
-1. `LIVE_TRANSLATE_START` (**`sidepanel.js` → `background.js`**)
-   - Payload: `{ type: 'LIVE_TRANSLATE_START', tabId, language, subtitle, apiKey }`.
-   - Background ensures the offscreen document exists, calls `chrome.tabCapture.getMediaStreamId({ targetTabId })`, and forwards `START_CAPTURE` to the offscreen document. Responds `{ ok: true }` or `{ ok: false, message }`.
-2. `LIVE_TRANSLATE_STOP` (**`sidepanel.js` → `background.js`**)
-   - Background sends `STOP_CAPTURE` to the offscreen document, then closes it. Responds `{ ok: true }`.
-3. `LIVE_TRANSLATE_CONFIG` (**`sidepanel.js` → `background.js` → `offscreen.js`**)
-   - Payload: `{ type: 'LIVE_TRANSLATE_CONFIG', language, subtitle }` — updates spoken/subtitle language while streaming (spoken-language changes reconnect the WebSocket since `language_code` is fixed per session).
-4. `START_CAPTURE` / `STOP_CAPTURE` (**`background.js` → `offscreen.js`**)
-   - `START_CAPTURE` payload: `{ streamId, language, subtitle, apiKey }`.
-5. `LIVE_TRANSLATE_STATUS` (**`offscreen.js` → `sidepanel.js`**)
-   - Payload: `{ state: 'off' | 'starting' | 'connecting' | 'listening' | 'reconnecting' | 'translating' | 'error' | 'stopped', message }`.
-6. `LIVE_TRANSLATE_PARTIAL` (**`offscreen.js` → `sidepanel.js`**)
-   - Payload: `{ text }` — interim saaras transcript shown only in the side panel preview.
-7. `LIVE_CAPTION_RESULT` (**`offscreen.js` → `sidepanel.js`**)
-   - Payload: `{ text, original, subtitleLang }` — translated subtitle line; side panel forwards it to `content.js` via `SET_CAPTION` and broadcasts it over PeerJS as `CAPTION`.
-
 ### PeerJS DataChannel Messages (`sidepanel.js` ↔ Peer `sidepanel.js`)
 - `HELLO`: `{ type: 'HELLO', name }` — Guest announces display name to Host on channel open.
 - `WELCOME`: `{ type: 'WELCOME', hostName, peers, videoState }` — Host sends initial room roster and tab playback state to a newly joined Guest.
 - `PEER_LIST`: `{ type: 'PEER_LIST', peers }` — Host broadcasts updated participant names.
 - `SYSTEM`: `{ type: 'SYSTEM', text }` — Room join/leave system notifications.
 - `CHAT`: `{ type: 'CHAT', author, text, timestamp }` — Live room text chat messages (Host relays to other connected Guests).
-- `CAPTION`: `{ type: 'CAPTION', text, original, timestamp }` — Live translated subtitle line broadcast by whichever peer has Live Translate enabled. Receiving peers display it locally via `SET_CAPTION` and never relay it onward (prevents echo loops).
 - `VIDEO_EVENT` / `SYNC_STATE`: `{ type: 'VIDEO_EVENT' | 'SYNC_STATE', action, currentTime, paused, senderName, timestamp }` — Peer playback synchronization payloads forwarded to `content.js` via `REMOTE_VIDEO_COMMAND`.
 
 ## Mandatory Engineering Rules
