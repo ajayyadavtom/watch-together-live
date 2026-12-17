@@ -1,6 +1,7 @@
 /** Captures tab audio, keeps playback audible, and sends captions to the extension. */
 (() => {
   const API_BASE = 'https://api.sarvam.ai';
+  const WS_BASE = 'wss://api.sarvam.ai';
   let stream = null;
   let audioContext = null;
   let sourceNode = null;
@@ -24,7 +25,7 @@
       encoding: 'linear16',
       stream_type: 'balanced',
     });
-    return `${API_BASE}/speech-to-text-realtime/ws?${params.toString()}`;
+    return `${WS_BASE}/speech-to-text-realtime/ws?${params.toString()}`;
   }
 
   function openSocket() {

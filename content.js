@@ -225,6 +225,25 @@
     });
   }
 
+  function getCaptionMountRoot(video) {
+    const fullscreenRoot = document.fullscreenElement || document.webkitFullscreenElement;
+
+    if (video) {
+      const container = findPlayerContainer(video);
+      if (container && (!fullscreenRoot || fullscreenRoot.contains(container))) {
+        return { mode: 'container', node: container };
+      }
+    }
+
+    if (fullscreenRoot && fullscreenRoot.tagName !== 'VIDEO') {
+      return { mode: 'viewport', node: fullscreenRoot };
+    }
+    if (fullscreenRoot && fullscreenRoot.parentElement) {
+      return { mode: 'viewport', node: fullscreenRoot.parentElement };
+    }
+    return { mode: 'viewport', node: document.body || document.documentElement };
+  }
+
   function ensureCaptionBox(video) {
     if (!video) {
       return null;
@@ -252,23 +271,25 @@
       box.appendChild(textSpan);
     }
 
-    const container = findPlayerContainer(video);
-    if (container) {
-      captionMode = 'container';
-      box.classList.remove('wt-captions-viewport');
-      box.style.left = '';
-      box.style.bottom = '';
-      box.style.maxWidth = '';
-      if (box.parentElement !== container) {
-        container.appendChild(box);
+    const mount = getCaptionMountRoot(video);
+    if (mount.node) {
+      if (mount.mode === 'container') {
+        captionMode = 'container';
+        box.classList.remove('wt-captions-viewport');
+        box.style.left = '';
+        box.style.bottom = '';
+        box.style.maxWidth = '';
+        if (box.parentElement !== mount.node) {
+          mount.node.appendChild(box);
+        }
+      } else {
+        captionMode = 'viewport';
+        box.classList.add('wt-captions-viewport');
+        if (box.parentElement !== mount.node) {
+          mount.node.appendChild(box);
+        }
+        updateViewportCaptionPosition();
       }
-    } else if (document.body) {
-      captionMode = 'viewport';
-      box.classList.add('wt-captions-viewport');
-      if (box.parentElement !== document.body) {
-        document.body.appendChild(box);
-      }
-      updateViewportCaptionPosition();
     }
 
     return box;

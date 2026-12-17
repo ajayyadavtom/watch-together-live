@@ -12,7 +12,8 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://api.sarvam.ai/*"
+    "https://api.sarvam.ai/*",
+    "wss://api.sarvam.ai/*"
   ],
   "action": {
     "default_title": "Open WatchTogether Live"
