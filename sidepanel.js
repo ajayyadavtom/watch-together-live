@@ -7,20 +7,33 @@
   const STORAGE_KEY_NAME = 'wt_display_name';
   const STORAGE_KEY_TURN = 'wt_turn_credentials';
   const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
+  const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync';
   const GOOGLE_STUN_SERVER = { urls: 'stun:stun.l.google.com:19302' };
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
   const CONNECT_TIMEOUT_MS = 15000;
   const SIGNALING_RECONNECT_TIMEOUT_MS = 8000;
   const MAX_HOST_ID_RETRIES = 3;
+  const PARENT_POSTMESSAGE_TIMEOUT_MS = 1200;
+  const isEmbeddedInDrawer = Boolean(window.parent && window.parent !== window);
 
   // DOM Elements
   const badgeEl = document.getElementById('connection-badge');
   const badgeTextEl = document.getElementById('connection-badge-text');
+  const toggleToolsBtn = document.getElementById('toggle-tools-btn');
   const toggleSettingsBtn = document.getElementById('toggle-settings-btn');
+  const hideDrawerBtn = document.getElementById('hide-drawer-btn');
+
+  const toolsToggleBar = document.getElementById('tools-toggle-bar');
+  const toolsBodyEl = document.getElementById('tools-body');
+  const toolsSummaryTextEl = document.getElementById('tools-summary-text');
+
   const displayNameInput = document.getElementById('display-name-input');
   const refreshTabBtn = document.getElementById('refresh-tab-btn');
   const tabVideoStatusEl = document.getElementById('tab-video-status');
+
+  const autoSyncToggle = document.getElementById('auto-sync-toggle');
+  const shareVideoBtn = document.getElementById('share-video-btn');
 
   const translateToggle = document.getElementById('translate-toggle');
   const sourceLangSelect = document.getElementById('source-lang-select');
@@ -75,11 +88,15 @@
   const remoteStateBadgesEl = document.getElementById('remote-state-badges');
 
   const callToggleBtn = document.getElementById('call-toggle-btn');
+  const callToggleLabelEl = document.getElementById('call-toggle-label');
   const muteMicBtn = document.getElementById('mute-mic-btn');
+  const muteMicLabelEl = document.getElementById('mute-mic-label');
   const toggleCamBtn = document.getElementById('toggle-cam-btn');
+  const toggleCamLabelEl = document.getElementById('toggle-cam-label');
 
   const chatMessagesEl = document.getElementById('chat-messages');
   const chatEmptyStateEl = document.getElementById('chat-empty-state');
+  const emojiBarEl = document.getElementById('emoji-bar');
   const chatForm = document.getElementById('chat-form');
   const chatInput = document.getElementById('chat-input');
   const chatSendBtn = document.getElementById('chat-send-btn');
@@ -96,6 +113,16 @@
   let pendingGuestConn = null;
   let roomPeerNames = [];
   let isTranslating = false;
+  let isAutoSyncEnabled = true;
+  let isDrawerCollapsed = false;
+  let hasAutoCollapsedOnConnect = false;
+  let parentReqCounter = 0;
+
+  /** @type {Map<string, (response: any) => void>} */
+  const pendingParentRequests = new Map();
+
+  /** @type {Set<string>} */
+  const seenVideoEventIds = new Set();
 
   // Phase 2: ICE/TURN & Voice/Video Call State
   let turnSettings = {
@@ -197,21 +224,83 @@
     return list;
   }
 
+  function postToParentDrawer(payload) {
+    if (!isEmbeddedInDrawer) {
+      return false;
+    }
+    try {
+      window.parent.postMessage({ source: 'wt-drawer-iframe', ...payload }, '*');
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function sendParentVideoRequest(message) {
+    return new Promise((resolve) => {
+      parentReqCounter += 1;
+      const requestId = `wt-req-${parentReqCounter}`;
+      const timer = setTimeout(() => {
+        pendingParentRequests.delete(requestId);
+        resolve(null);
+      }, PARENT_POSTMESSAGE_TIMEOUT_MS);
+
+      pendingParentRequests.set(requestId, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
+
+      if (!postToParentDrawer({ ...message, requestId })) {
+        clearTimeout(timer);
+        pendingParentRequests.delete(requestId);
+        resolve(null);
+      }
+    });
+  }
+
+  function setToolsExpanded(expanded) {
+    const isExpanded = Boolean(expanded);
+    toolsBodyEl.classList.toggle('hidden', !isExpanded);
+    toggleToolsBtn.setAttribute('aria-expanded', String(isExpanded));
+    toolsToggleBar.setAttribute('aria-expanded', String(isExpanded));
+  }
+
+  function updateToolsSummaryText() {
+    if (!toolsSummaryTextEl) {
+      return;
+    }
+    if (!currentRoomId) {
+      toolsSummaryTextEl.textContent = 'Room & Tools';
+      return;
+    }
+    const openCount = getOpenConnections().length;
+    if (role === 'host') {
+      toolsSummaryTextEl.textContent = `${currentRoomId} · ${openCount === 1 ? '1 peer' : `${openCount} peers`}`;
+    } else {
+      toolsSummaryTextEl.textContent = `${currentRoomId} · ${openCount > 0 ? 'Connected' : 'Connecting'}`;
+    }
+  }
+
   function updatePeerCountUI() {
     const openCount = getOpenConnections().length;
     if (role === 'host') {
       peerCountLabelEl.textContent = openCount === 1 ? '1 peer' : `${openCount} peers`;
       if (openCount > 0) {
-        setStatusBadge('connected', `Connected · ${openCount}`);
+        setStatusBadge('connected', openCount === 1 ? 'Live' : `Live · ${openCount}`);
       } else {
-        setStatusBadge('waiting', 'Waiting for peer');
+        setStatusBadge('waiting', 'Waiting');
       }
     } else if (role === 'guest') {
       const totalPeers = Math.max(1, roomPeerNames.length);
       peerCountLabelEl.textContent = totalPeers === 1 ? '1 peer' : `${totalPeers} peers`;
       if (openCount > 0) {
-        setStatusBadge('connected', 'Connected');
+        setStatusBadge('connected', 'Live');
       }
+    }
+    updateToolsSummaryText();
+    if (openCount > 0 && !hasAutoCollapsedOnConnect) {
+      hasAutoCollapsedOnConnect = true;
+      setToolsExpanded(false);
     }
     updateChatComposerState();
   }
@@ -221,17 +310,20 @@
     chatInput.disabled = !canChat;
     chatSendBtn.disabled = !canChat;
     chatInput.placeholder = canChat
-      ? 'Send a message to the room...'
+      ? 'Message room...'
       : role === 'host'
-        ? 'Waiting for a peer to join...'
-        : 'Connect with a peer to chat...';
+        ? 'Waiting for peer...'
+        : 'Connect to chat...';
     updateCallControlsUI();
   }
 
   function showLobbyView() {
+    hasAutoCollapsedOnConnect = false;
     roomActiveEl.classList.add('hidden');
     roomLobbyEl.classList.remove('hidden');
     setLobbyBusy(false);
+    updateToolsSummaryText();
+    setToolsExpanded(true);
     updateChatComposerState();
   }
 
@@ -295,6 +387,7 @@
 
   function cleanupPeer() {
     isCleaningUp = true;
+    hasAutoCollapsedOnConnect = false;
     clearConnectTimeout();
     stopCall({ notifyPeers: false });
 
@@ -372,6 +465,25 @@
   }
 
   async function sendToActiveTab(message) {
+    if (isEmbeddedInDrawer && message && typeof message.type === 'string') {
+      if (
+        message.type === 'EMOJI_REACTION' ||
+        message.type === 'RENDER_CAPTION' ||
+        message.type === 'SET_CAPTION' ||
+        message.type === 'CLEAR_CAPTION'
+      ) {
+        if (postToParentDrawer(message)) {
+          return { ok: true };
+        }
+      }
+      if (message.type === 'GET_VIDEO_STATE' || message.type === 'REMOTE_VIDEO_COMMAND') {
+        const directResponse = await sendParentVideoRequest(message);
+        if (directResponse) {
+          return directResponse;
+        }
+      }
+    }
+
     const tab = await getCurrentActiveTab();
     if (!tab || typeof tab.id !== 'number') {
       activeTabId = null;
@@ -411,10 +523,10 @@
       tabVideoStatusEl.textContent = 'Video ready';
     } else if (stateResponse && stateResponse.error === 'UNSUPPORTED_TAB') {
       refreshTabBtn.classList.add('tab-pill-none');
-      tabVideoStatusEl.textContent = 'Open video tab';
+      tabVideoStatusEl.textContent = 'Open video';
     } else {
       refreshTabBtn.classList.add('tab-pill-none');
-      tabVideoStatusEl.textContent = 'No video found';
+      tabVideoStatusEl.textContent = 'No video';
     }
   }
 
@@ -425,13 +537,6 @@
   }
 
   async function applyIncomingVideoSync(payload) {
-    const res = await sendToActiveTab({
-      type: 'REMOTE_VIDEO_COMMAND',
-      action: payload.action,
-      currentTime: payload.currentTime,
-      paused: payload.paused,
-    });
-
     const actor = payload.senderName || 'Peer';
     const actionLabel =
       payload.action === 'play'
@@ -441,6 +546,18 @@
           : payload.action === 'seek'
             ? 'Seeked'
             : 'Synced';
+
+    if (!isAutoSyncEnabled && !payload.force) {
+      syncActivityTextEl.textContent = `${actor}: ${actionLabel} · ${formatDuration(payload.currentTime)} (auto-sync off)`;
+      return;
+    }
+
+    const res = await sendToActiveTab({
+      type: 'REMOTE_VIDEO_COMMAND',
+      action: payload.action,
+      currentTime: payload.currentTime,
+      paused: payload.paused,
+    });
 
     syncActivityTextEl.textContent = `${actor}: ${actionLabel} · ${formatDuration(payload.currentTime)}`;
 
@@ -521,8 +638,16 @@
   }
 
   function toggleSettingsPanel() {
-    const isHidden = settingsPanelEl.classList.toggle('hidden');
-    toggleSettingsBtn.setAttribute('aria-expanded', String(!isHidden));
+    const isHidden = settingsPanelEl.classList.contains('hidden');
+    if (isHidden) {
+      setToolsExpanded(true);
+      settingsPanelEl.classList.remove('hidden');
+      toggleSettingsBtn.setAttribute('aria-expanded', 'true');
+      settingsPanelEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else {
+      settingsPanelEl.classList.add('hidden');
+      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+    }
   }
 
   function applyUpdatedIceConfigToActivePeer() {
@@ -683,7 +808,7 @@
       }
       localVideoTileEl.classList.remove('is-active');
       localVideoPlaceholderEl.classList.remove('hidden');
-      localVideoPlaceholderEl.textContent = 'Local (Muted)';
+      localVideoPlaceholderEl.textContent = 'Me (Muted)';
       renderStateBadges(localStateBadgesEl, { micMuted: false, camOff: false });
       return;
     }
@@ -696,10 +821,10 @@
 
     if (!hasVideoTrack) {
       localVideoPlaceholderEl.classList.remove('hidden');
-      localVideoPlaceholderEl.textContent = 'Voice Only (Muted)';
+      localVideoPlaceholderEl.textContent = 'Voice Only';
     } else if (isCamOff) {
       localVideoPlaceholderEl.classList.remove('hidden');
-      localVideoPlaceholderEl.textContent = 'Camera Off';
+      localVideoPlaceholderEl.textContent = 'Cam Off';
     } else {
       localVideoPlaceholderEl.classList.add('hidden');
     }
@@ -719,14 +844,14 @@
         remoteVideoEl.srcObject = null;
       }
       remoteVideoTileEl.classList.remove('is-active');
-      remoteVideoLabelEl.textContent = 'Remote';
+      remoteVideoLabelEl.textContent = 'Partner';
       remoteVideoPlaceholderEl.classList.remove('hidden');
-      remoteVideoPlaceholderEl.textContent = isCallActive ? 'Calling...' : 'Remote';
+      remoteVideoPlaceholderEl.textContent = isCallActive ? 'Calling...' : 'Partner';
       renderStateBadges(remoteStateBadgesEl, { micMuted: false, camOff: false });
       return;
     }
 
-    remoteVideoLabelEl.textContent = entry.peerName || 'Remote';
+    remoteVideoLabelEl.textContent = entry.peerName || 'Partner';
     const stream = entry.remoteStream;
     const remoteState = remoteMediaStates.get(primaryRemotePeerId) || {
       micMuted: false,
@@ -739,7 +864,7 @@
       }
       remoteVideoTileEl.classList.add('is-active');
       remoteVideoPlaceholderEl.classList.remove('hidden');
-      remoteVideoPlaceholderEl.textContent = 'Connecting media...';
+      remoteVideoPlaceholderEl.textContent = 'Connecting...';
       renderStateBadges(remoteStateBadgesEl, remoteState);
       return;
     }
@@ -749,7 +874,7 @@
       remoteVideoEl.muted = false;
       remoteVideoEl.play().catch((err) => {
         if (err && err.name === 'NotAllowedError') {
-          showAlert('Click the Remote video tile once to enable audio playback.', 'info');
+          showAlert('Click the Partner video tile once to enable audio playback.', 'info');
         }
       });
     }
@@ -758,10 +883,10 @@
     const hasVideo = stream.getVideoTracks().some((track) => track.readyState !== 'ended');
     if (!hasVideo) {
       remoteVideoPlaceholderEl.classList.remove('hidden');
-      remoteVideoPlaceholderEl.textContent = `${entry.peerName || 'Peer'} (Voice Only)`;
+      remoteVideoPlaceholderEl.textContent = `${entry.peerName || 'Partner'} (Voice)`;
     } else if (remoteState.camOff) {
       remoteVideoPlaceholderEl.classList.remove('hidden');
-      remoteVideoPlaceholderEl.textContent = 'Camera Off';
+      remoteVideoPlaceholderEl.textContent = 'Cam Off';
     } else {
       remoteVideoPlaceholderEl.classList.add('hidden');
     }
@@ -773,11 +898,11 @@
     if (!callStatusTextEl) {
       return;
     }
-    callStatusTextEl.className = 'call-status-text';
+    callStatusTextEl.className = 'call-status-pill';
     if (overrideText) {
       callStatusTextEl.textContent = overrideText;
     } else if (pendingIncomingCall) {
-      callStatusTextEl.textContent = 'Incoming call';
+      callStatusTextEl.textContent = 'Ringing';
       callStatusTextEl.classList.add('is-ringing');
       return;
     } else if (isCallActive) {
@@ -786,7 +911,7 @@
       callStatusTextEl.classList.add(hasConnectedStream ? 'is-live' : 'is-ringing');
       return;
     } else {
-      callStatusTextEl.textContent = getOpenConnections().length > 0 ? 'Ready' : 'Join a room to call';
+      callStatusTextEl.textContent = getOpenConnections().length > 0 ? 'Ready' : 'Idle';
     }
 
     if (tone === 'live') {
@@ -802,18 +927,18 @@
     const hasVideoTrack = Boolean(localStream && localStream.getVideoTracks().length > 0);
 
     if (isCallActive) {
-      callToggleBtn.textContent = 'Stop Call';
-      callToggleBtn.className = 'btn btn-danger btn-sm call-toggle-btn';
+      callToggleLabelEl.textContent = 'Hangup';
+      callToggleBtn.className = 'btn btn-danger btn-xxs call-ctrl-btn call-toggle-btn';
       callToggleBtn.disabled = isCallTransitioning;
       callToggleBtn.title = 'End voice and video call';
     } else if (pendingIncomingCall) {
-      callToggleBtn.textContent = 'Answer Call';
-      callToggleBtn.className = 'btn btn-primary btn-sm call-toggle-btn';
+      callToggleLabelEl.textContent = 'Answer';
+      callToggleBtn.className = 'btn btn-primary btn-xxs call-ctrl-btn call-toggle-btn';
       callToggleBtn.disabled = isCallTransitioning;
       callToggleBtn.title = 'Answer incoming call';
     } else {
-      callToggleBtn.textContent = 'Start Call';
-      callToggleBtn.className = 'btn btn-primary btn-sm call-toggle-btn';
+      callToggleLabelEl.textContent = 'Call';
+      callToggleBtn.className = 'btn btn-primary btn-xxs call-ctrl-btn call-toggle-btn';
       callToggleBtn.disabled = isCallTransitioning;
       callToggleBtn.title = hasOpenPeers
         ? 'Start P2P voice & video call with connected peer'
@@ -823,13 +948,13 @@
     muteMicBtn.disabled = !isCallActive || !hasAudioTrack;
     muteMicBtn.setAttribute('aria-pressed', String(isCallActive && isMicMuted));
     muteMicBtn.classList.toggle('btn-toggle-active', isCallActive && isMicMuted);
-    muteMicBtn.textContent = !isCallActive
-      ? 'Mute Mic'
+    muteMicLabelEl.textContent = !isCallActive
+      ? 'Mic'
       : !hasAudioTrack
         ? 'No Mic'
         : isMicMuted
-          ? 'Unmute Mic'
-          : 'Mute Mic';
+          ? 'Muted'
+          : 'Mic';
     muteMicBtn.title = !isCallActive
       ? 'Start a call to mute microphone'
       : !hasAudioTrack
@@ -841,13 +966,13 @@
     toggleCamBtn.disabled = !isCallActive || !hasVideoTrack;
     toggleCamBtn.setAttribute('aria-pressed', String(isCallActive && isCamOff));
     toggleCamBtn.classList.toggle('btn-toggle-active', isCallActive && isCamOff);
-    toggleCamBtn.textContent = !isCallActive
-      ? 'Camera Off'
+    toggleCamLabelEl.textContent = !isCallActive
+      ? 'Cam'
       : !hasVideoTrack
         ? 'No Cam'
         : isCamOff
-          ? 'Camera On'
-          : 'Camera Off';
+          ? 'Cam Off'
+          : 'Cam';
     toggleCamBtn.title = !isCallActive
       ? 'Start a call to toggle camera'
       : !hasVideoTrack
@@ -1534,6 +1659,12 @@
         timestamp,
         isSelf: false,
       });
+      postToParentDrawer({
+        type: 'CHAT_RECEIVED',
+        author,
+        text,
+        timestamp,
+      });
 
       if (role === 'host') {
         broadcastToPeers(
@@ -1546,6 +1677,37 @@
           sourceConn.peer
         );
       }
+      return;
+    }
+
+    if (data.type === 'EMOJI_REACTION') {
+      const emoji = typeof data.emoji === 'string' ? data.emoji.trim().slice(0, 8) : '';
+      if (!emoji) {
+        return;
+      }
+      if (role === 'host') {
+        broadcastToPeers({ type: 'EMOJI_REACTION', emoji, senderName: data.senderName }, sourceConn.peer);
+      }
+      sendToActiveTab({ type: 'EMOJI_REACTION', emoji });
+      return;
+    }
+
+    if (data.type === 'SHARE_VIDEO') {
+      const url = typeof data.url === 'string' ? data.url.trim() : '';
+      if (!isInjectableUrl(url)) {
+        return;
+      }
+      const senderName = sanitizeName(data.senderName) || (entry ? entry.name : 'Peer');
+      const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : url;
+      if (role === 'host') {
+        broadcastToPeers({ ...data, senderName }, sourceConn.peer);
+      }
+      appendSharedVideoCard({
+        senderName,
+        title,
+        url,
+        currentTime: data.currentTime,
+      });
       return;
     }
 
@@ -1701,7 +1863,7 @@
     cleanupPeer();
     persistDisplayName(displayNameInput.value);
     setLobbyBusy(true);
-    setStatusBadge('connecting', 'Creating room...');
+    setStatusBadge('connecting', 'Creating');
 
     const candidateRoomId = generateRoomId();
     const hostPeer = new window.Peer(candidateRoomId, buildPeerOptions());
@@ -1715,7 +1877,7 @@
       }
       cleanupPeer();
       showLobbyView();
-      setStatusBadge('error', 'Connection timeout');
+      setStatusBadge('error', 'Timeout');
       showAlert('Timed out connecting to PeerJS signaling server. Check your network and try again.');
     }, CONNECT_TIMEOUT_MS);
 
@@ -1772,7 +1934,7 @@
       }
       cleanupPeer();
       showLobbyView();
-      setStatusBadge('error', 'Connection error');
+      setStatusBadge('error', 'Error');
       showAlert(describePeerError(err, candidateRoomId));
     });
   }
@@ -1801,7 +1963,7 @@
     cleanupPeer();
     persistDisplayName(displayNameInput.value);
     setLobbyBusy(true);
-    setStatusBadge('connecting', 'Connecting...');
+    setStatusBadge('connecting', 'Joining');
 
     const guestPeer = new window.Peer(buildPeerOptions());
     peer = guestPeer;
@@ -1815,7 +1977,7 @@
       }
       cleanupPeer();
       showLobbyView();
-      setStatusBadge('disconnected', 'Disconnected');
+      setStatusBadge('disconnected', 'Offline');
       showAlert('Connection timed out. Verify the Room ID and make sure the host is online.');
     }, CONNECT_TIMEOUT_MS);
 
@@ -1866,7 +2028,7 @@
         const wasOpen = connections.has(conn.peer);
         cleanupPeer();
         showLobbyView();
-        setStatusBadge('disconnected', 'Disconnected');
+        setStatusBadge('disconnected', 'Offline');
         if (wasOpen) {
           appendSystemMessage('Host closed the room.');
           showAlert('Host disconnected from the room.', 'info');
@@ -1909,7 +2071,7 @@
       }
       cleanupPeer();
       showLobbyView();
-      setStatusBadge('error', 'Connection error');
+      setStatusBadge('error', 'Error');
       showAlert(describePeerError(err, targetRoomId));
     });
   }
@@ -1964,6 +2126,83 @@
     }
   }
 
+  function appendSharedVideoCard({ senderName, title, url, currentTime }) {
+    if (chatEmptyStateEl) {
+      chatEmptyStateEl.classList.add('hidden');
+    }
+    const card = document.createElement('div');
+    card.className = 'chat-share-card';
+
+    const label = document.createElement('span');
+    label.className = 'chat-share-label';
+    const timeLabel = typeof currentTime === 'number' && currentTime > 0 ? ` (${formatDuration(currentTime)})` : '';
+    label.textContent = `${senderName}: ${title}${timeLabel}`;
+    label.title = url;
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'btn btn-primary btn-xxs';
+    openBtn.textContent = 'Open';
+    openBtn.addEventListener('click', () => {
+      if (!isInjectableUrl(url)) {
+        return;
+      }
+      if (chrome.tabs && chrome.tabs.create) {
+        chrome.tabs.create({ url }).catch(() => {
+          window.open(url, '_blank', 'noopener');
+        });
+      } else {
+        window.open(url, '_blank', 'noopener');
+      }
+    });
+
+    card.appendChild(label);
+    card.appendChild(openBtn);
+    chatMessagesEl.appendChild(card);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  function sendEmojiReaction(rawEmoji) {
+    const emoji = typeof rawEmoji === 'string' ? rawEmoji.trim().slice(0, 8) : '';
+    if (!emoji) {
+      return;
+    }
+    // Always spawn locally immediately, and broadcast if connected to peers.
+    sendToActiveTab({ type: 'EMOJI_REACTION', emoji });
+    if (getOpenConnections().length > 0) {
+      broadcastToPeers({
+        type: 'EMOJI_REACTION',
+        emoji,
+        senderName: displayName,
+        timestamp: Date.now(),
+      });
+    }
+  }
+
+  async function shareCurrentVideo() {
+    if (getOpenConnections().length === 0) {
+      showAlert('Connect with at least one peer before sharing a video.', 'info');
+      return;
+    }
+    const state = await refreshTabVideoStatus();
+    if (!state || !state.url || !isInjectableUrl(state.url)) {
+      showAlert('Open an HTTP/HTTPS video page before sharing.');
+      return;
+    }
+    const payload = {
+      type: 'SHARE_VIDEO',
+      url: state.url,
+      title: state.title || state.url,
+      currentTime: Number.isFinite(state.currentTime) ? state.currentTime : 0,
+      paused: Boolean(state.paused),
+      hasVideo: Boolean(state.hasVideo),
+      senderName: displayName,
+      timestamp: Date.now(),
+    };
+    broadcastToPeers(payload);
+    appendSystemMessage(`Shared "${payload.title}" with room.`);
+  }
+
   async function syncCurrentVideoNow() {
     if (getOpenConnections().length === 0) {
       showAlert('Connect with at least one peer before syncing playback.', 'info');
@@ -1981,6 +2220,7 @@
       action: 'sync',
       currentTime: state.currentTime,
       paused: state.paused,
+      force: true,
       senderName: displayName,
       timestamp: Date.now(),
     };
@@ -2021,7 +2261,12 @@
 
   async function loadSavedProfile() {
     try {
-      const stored = await chrome.storage.local.get([STORAGE_KEY_NAME, STORAGE_KEY_TURN, STORAGE_KEY_SARVAM_API]);
+      const stored = await chrome.storage.local.get([
+        STORAGE_KEY_NAME,
+        STORAGE_KEY_TURN,
+        STORAGE_KEY_SARVAM_API,
+        STORAGE_KEY_AUTO_SYNC,
+      ]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
         displayName = savedName;
@@ -2037,10 +2282,14 @@
       if (typeof stored[STORAGE_KEY_SARVAM_API] === 'string') {
         sarvamApiKeyInput.value = stored[STORAGE_KEY_SARVAM_API];
       }
+      if (typeof stored[STORAGE_KEY_AUTO_SYNC] === 'boolean') {
+        isAutoSyncEnabled = stored[STORAGE_KEY_AUTO_SYNC];
+      }
     } catch (_err) {
       // Fallback to defaults.
     }
     displayNameInput.value = displayName;
+    autoSyncToggle.checked = isAutoSyncEnabled;
     turnUrlsInput.value = turnSettings.urls;
     turnUsernameInput.value = turnSettings.username;
     turnCredentialInput.value = turnSettings.credential;
@@ -2059,13 +2308,80 @@
     chrome.storage.local.set({ [STORAGE_KEY_SARVAM_API]: value }).catch(() => {});
   }
 
+  function handleLocalVideoEvent(message) {
+    if (!message || message.type !== 'VIDEO_EVENT') {
+      return;
+    }
+    if (message.eventId) {
+      if (seenVideoEventIds.has(message.eventId)) {
+        return;
+      }
+      seenVideoEventIds.add(message.eventId);
+      if (seenVideoEventIds.size > 50) {
+        const oldest = seenVideoEventIds.values().next().value;
+        seenVideoEventIds.delete(oldest);
+      }
+    }
+    if (!isAutoSyncEnabled || getOpenConnections().length === 0) {
+      return;
+    }
+
+    const payload = {
+      type: 'VIDEO_EVENT',
+      action: message.action,
+      currentTime: message.currentTime,
+      paused: message.paused,
+      senderName: displayName,
+      timestamp: Date.now(),
+    };
+
+    broadcastToPeers(payload);
+
+    const verb =
+      message.action === 'play'
+        ? 'Played'
+        : message.action === 'pause'
+          ? 'Paused'
+          : 'Seeked';
+    syncActivityTextEl.textContent = `You: ${verb} · ${formatDuration(message.currentTime)}`;
+  }
+
   // Event Listeners
+  hideDrawerBtn.addEventListener('click', () => {
+    postToParentDrawer({ type: 'HIDE_DRAWER' });
+  });
+
+  toggleToolsBtn.addEventListener('click', () => {
+    const currentlyExpanded = !toolsBodyEl.classList.contains('hidden');
+    setToolsExpanded(!currentlyExpanded);
+  });
+
+  toolsToggleBar.addEventListener('click', () => {
+    const currentlyExpanded = !toolsBodyEl.classList.contains('hidden');
+    setToolsExpanded(!currentlyExpanded);
+  });
+
   toggleSettingsBtn.addEventListener('click', toggleSettingsPanel);
   settingsForm.addEventListener('submit', (event) => {
     event.preventDefault();
     saveTurnSettingsFromInputs();
   });
   clearTurnBtn.addEventListener('click', clearTurnSettings);
+
+  autoSyncToggle.addEventListener('change', () => {
+    isAutoSyncEnabled = Boolean(autoSyncToggle.checked);
+    chrome.storage.local.set({ [STORAGE_KEY_AUTO_SYNC]: isAutoSyncEnabled }).catch(() => {});
+  });
+  shareVideoBtn.addEventListener('click', shareCurrentVideo);
+
+  emojiBarEl.addEventListener('click', (event) => {
+    const btn = event.target && event.target.closest ? event.target.closest('.emoji-btn') : null;
+    if (!btn) {
+      return;
+    }
+    const emoji = btn.getAttribute('data-emoji') || btn.textContent;
+    sendEmojiReaction(emoji);
+  });
 
   grantMediaBtn.addEventListener('click', openPermissionsPage);
   callToggleBtn.addEventListener('click', startCall);
@@ -2144,6 +2460,31 @@
   sarvamApiKeyInput.addEventListener('change', () => persistSarvamApiKey(sarvamApiKeyInput.value));
   sarvamApiKeyInput.addEventListener('blur', () => persistSarvamApiKey(sarvamApiKeyInput.value));
 
+  window.addEventListener('message', (event) => {
+    if (!isEmbeddedInDrawer || event.source !== window.parent) {
+      return;
+    }
+    const data = event.data;
+    if (!data || typeof data !== 'object' || data.source !== 'wt-drawer-host') {
+      return;
+    }
+    if (data.type === 'DRAWER_STATE') {
+      isDrawerCollapsed = Boolean(data.collapsed);
+      return;
+    }
+    if (data.type === 'VIDEO_RESPONSE' && data.requestId) {
+      const resolver = pendingParentRequests.get(data.requestId);
+      if (resolver) {
+        pendingParentRequests.delete(data.requestId);
+        resolver(data.response || { ok: true });
+      }
+      return;
+    }
+    if (data.type === 'VIDEO_EVENT') {
+      handleLocalVideoEvent(data);
+    }
+  });
+
   // Listen for local video play/pause/seek events from active tab's content.js
   // and permission updates from permissions.js.
   chrome.runtime.onMessage.addListener((message, sender) => {
@@ -2157,6 +2498,9 @@
     }
 
     if (message.type === 'TRANSLATION_ERROR') {
+      if (!isTranslating) {
+        return false;
+      }
       showAlert(message.error || 'Live translation failed.');
       translateToggle.checked = false;
       isTranslating = false;
@@ -2164,6 +2508,9 @@
       return false;
     }
     if (message.type === 'TRANSLATION_CAPTION') {
+      if (!isTranslating) {
+        return false;
+      }
       const caption = { type: 'CAPTION', text: message.text, original: message.original };
       broadcastToPeers(caption);
       sendToActiveTab({ type: 'RENDER_CAPTION', text: caption.text, original: caption.original });
@@ -2183,32 +2530,14 @@
       }
     }
 
-    if (getOpenConnections().length === 0) {
-      return false;
-    }
-
-    const payload = {
-      type: 'VIDEO_EVENT',
-      action: message.action,
-      currentTime: message.currentTime,
-      paused: message.paused,
-      senderName: displayName,
-      timestamp: Date.now(),
-    };
-
-    broadcastToPeers(payload);
-
-    const verb =
-      message.action === 'play'
-        ? 'Played'
-        : message.action === 'pause'
-          ? 'Paused'
-          : 'Seeked';
-    syncActivityTextEl.textContent = `You: ${verb} · ${formatDuration(message.currentTime)}`;
+    handleLocalVideoEvent(message);
     return false;
   });
 
   chrome.tabs.onActivated.addListener((activeInfo) => {
+    if (isEmbeddedInDrawer) {
+      return;
+    }
     if (activeInfo && typeof activeInfo.tabId === 'number') {
       activeTabId = activeInfo.tabId;
       refreshTabVideoStatus();
@@ -2216,6 +2545,9 @@
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (isEmbeddedInDrawer) {
+      return;
+    }
     if (tabId === activeTabId && (changeInfo.status === 'complete' || changeInfo.url)) {
       refreshTabVideoStatus();
     }
@@ -2240,4 +2572,7 @@
   refreshTabVideoStatus();
   refreshMediaPermissionsUI();
   updateChatComposerState();
+  if (isEmbeddedInDrawer) {
+    postToParentDrawer({ type: 'IFRAME_READY' });
+  }
 })();

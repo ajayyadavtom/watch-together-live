@@ -12,6 +12,15 @@
   const REMOTE_LOCK_MS = 350;
   const CAPTION_BOX_ID = 'wt-live-captions';
   const CAPTION_STYLE_ID = 'wt-live-captions-style';
+  const OVERLAY_STYLE_ID = 'wt-overlay-styles';
+  const EMOJI_LAYER_ID = 'wt-emoji-layer';
+  const DRAWER_CONTAINER_ID = 'wt-drawer-container';
+  const DRAWER_IFRAME_ID = 'wt-drawer-iframe';
+  const DRAWER_EDGE_TAB_ID = 'wt-drawer-edge-tab';
+  const UNREAD_BADGE_ID = 'wt-unread-badge';
+  const SIDEPANEL_URL = chrome.runtime.getURL('sidepanel.html');
+  const parsedSidepanelUrl = new URL(SIDEPANEL_URL);
+  const EXTENSION_ORIGIN = `${parsedSidepanelUrl.protocol}//${parsedSidepanelUrl.host}`;
 
   let activeVideo = null;
   let isRemoteAction = false;
@@ -19,6 +28,13 @@
   let scanTimer = null;
   let repositionRaf = null;
   let captionMode = 'container'; // 'container' | 'viewport'
+
+  let drawerContainer = null;
+  let drawerIframe = null;
+  let drawerEdgeTab = null;
+  let unreadBadgeEl = null;
+  let isDrawerCollapsed = true;
+  let unreadCount = 0;
 
   const boundHandlers = {
     play: null,
@@ -298,6 +314,7 @@
   function buildVideoPayload(action, video) {
     return {
       type: 'VIDEO_EVENT',
+      eventId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       action,
       currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
       duration: Number.isFinite(video.duration) ? video.duration : 0,
@@ -307,6 +324,16 @@
       title: document.title,
       timestamp: Date.now(),
     };
+  }
+
+  function emitLocalVideoEvent(payload) {
+    if (drawerIframe && drawerIframe.contentWindow) {
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        ...payload,
+      });
+    }
+    safeSendMessage(payload);
   }
 
   function detachVideoListeners() {
@@ -339,21 +366,21 @@
       if (isRemoteAction) {
         return;
       }
-      safeSendMessage(buildVideoPayload('play', video));
+      emitLocalVideoEvent(buildVideoPayload('play', video));
     };
 
     boundHandlers.pause = () => {
       if (isRemoteAction) {
         return;
       }
-      safeSendMessage(buildVideoPayload('pause', video));
+      emitLocalVideoEvent(buildVideoPayload('pause', video));
     };
 
     boundHandlers.seeked = () => {
       if (isRemoteAction) {
         return;
       }
-      safeSendMessage(buildVideoPayload('seek', video));
+      emitLocalVideoEvent(buildVideoPayload('seek', video));
     };
 
     video.addEventListener('play', boundHandlers.play);
@@ -462,33 +489,483 @@
     }
   }
 
+  function ensureOverlayStyles() {
+    if (document.getElementById(OVERLAY_STYLE_ID)) {
+      return;
+    }
+    const style = document.createElement('style');
+    style.id = OVERLAY_STYLE_ID;
+    style.textContent = `
+      @keyframes wtFloatUp {
+        0% {
+          opacity: 0;
+          transform: translate3d(0, 14px, 0) scale(0.45) rotate(0deg);
+        }
+        14% {
+          opacity: 1;
+          transform: translate3d(calc(var(--wt-sway, 14px) * 0.4), -34px, 0) scale(1.24) rotate(calc(var(--wt-rot, 8deg) * -0.5));
+        }
+        38% {
+          opacity: 1;
+          transform: translate3d(calc(var(--wt-sway, 14px) * -0.7), -108px, 0) scale(1) rotate(var(--wt-rot, 8deg));
+        }
+        68% {
+          opacity: 0.9;
+          transform: translate3d(var(--wt-sway, 14px), -205px, 0) scale(1.06) rotate(calc(var(--wt-rot, 8deg) * -0.6));
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(var(--wt-drift-x, -10px), -310px, 0) scale(0.84) rotate(var(--wt-rot, 8deg));
+        }
+      }
+
+      #${EMOJI_LAYER_ID} {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 2147483647;
+        overflow: hidden;
+        user-select: none;
+      }
+
+      #${EMOJI_LAYER_ID} .wt-floating-emoji {
+        position: fixed;
+        pointer-events: none;
+        user-select: none;
+        line-height: 1;
+        font-size: 32px;
+        will-change: transform, opacity;
+        filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+        animation: wtFloatUp 2.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      #${DRAWER_CONTAINER_ID} {
+        position: fixed;
+        top: 0;
+        right: 0;
+        width: 340px;
+        max-width: 100vw;
+        height: 100vh;
+        z-index: 2147483646;
+        transform: translateX(0);
+        transition: transform 0.25s ease;
+        background: #0b0e14;
+        border-left: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: -8px 0 28px rgba(0, 0, 0, 0.5);
+        box-sizing: border-box;
+      }
+
+      #${DRAWER_CONTAINER_ID}.wt-drawer-collapsed {
+        transform: translateX(100%);
+        pointer-events: none;
+      }
+
+      #${DRAWER_IFRAME_ID} {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+        background: #0b0e14;
+        color-scheme: dark;
+      }
+
+      #${DRAWER_EDGE_TAB_ID} {
+        all: initial;
+        position: fixed;
+        top: 50%;
+        right: 0;
+        transform: translateY(-50%);
+        z-index: 2147483646;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 9px 10px 10px;
+        border-radius: 12px 0 0 12px;
+        background: rgba(15, 20, 31, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-right: none;
+        box-shadow: -4px 6px 20px rgba(0, 0, 0, 0.45);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.15s ease, transform 0.15s ease;
+      }
+
+      #${DRAWER_EDGE_TAB_ID}:hover {
+        background: rgba(30, 39, 58, 0.98);
+      }
+
+      #${DRAWER_EDGE_TAB_ID}.wt-edge-hidden {
+        display: none;
+      }
+
+      #${DRAWER_EDGE_TAB_ID} .wt-edge-chevron {
+        font-size: 12px;
+        line-height: 1;
+        color: #a5b4fc;
+      }
+
+      #${DRAWER_EDGE_TAB_ID} .wt-edge-icon {
+        width: 15px;
+        height: 15px;
+        display: block;
+        color: #f1f5f9;
+      }
+
+      #${UNREAD_BADGE_ID} {
+        position: absolute;
+        top: -7px;
+        left: -8px;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: #ef4444;
+        color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 18px;
+        text-align: center;
+        box-shadow: 0 2px 8px rgba(239, 68, 68, 0.6);
+        box-sizing: border-box;
+      }
+
+      #${UNREAD_BADGE_ID}.wt-badge-hidden {
+        display: none;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function getEmojiMountTarget() {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl && fsEl.tagName !== 'VIDEO') {
+      return fsEl;
+    }
+    if (fsEl && fsEl.parentElement) {
+      return fsEl.parentElement;
+    }
+    return document.body || document.documentElement;
+  }
+
+  function ensureEmojiLayer() {
+    ensureOverlayStyles();
+    let layer = document.getElementById(EMOJI_LAYER_ID);
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = EMOJI_LAYER_ID;
+      layer.setAttribute('aria-hidden', 'true');
+    }
+    const target = getEmojiMountTarget();
+    if (target && layer.parentElement !== target) {
+      target.appendChild(layer);
+    }
+    return layer;
+  }
+
+  function spawnEmojiReaction(rawEmoji) {
+    const emoji = typeof rawEmoji === 'string' ? rawEmoji.trim().slice(0, 8) : '';
+    if (!emoji) {
+      return;
+    }
+    const layer = ensureEmojiLayer();
+    if (!layer) {
+      return;
+    }
+
+    const video = activeVideo && document.contains(activeVideo) ? activeVideo : findTargetVideo();
+    let minX = window.innerWidth * 0.25;
+    let maxX = window.innerWidth * 0.82;
+    let startY = window.innerHeight - 64;
+
+    if (video) {
+      const rect = video.getBoundingClientRect();
+      if (rect.width >= 80 && rect.height >= 60) {
+        minX = Math.max(24, rect.left + rect.width * 0.18);
+        maxX = Math.min(window.innerWidth - 48, rect.left + rect.width * 0.84);
+        startY = Math.max(80, Math.min(window.innerHeight - 36, rect.bottom - 38));
+      }
+    }
+
+    if (maxX <= minX) {
+      minX = 32;
+      maxX = Math.max(120, window.innerWidth - 48);
+    }
+
+    const count = 4 + Math.floor(Math.random() * 3); // 4-6 emojis
+    for (let i = 0; i < count; i += 1) {
+      const el = document.createElement('span');
+      el.className = 'wt-floating-emoji';
+      el.textContent = emoji;
+
+      const x = minX + Math.random() * (maxX - minX);
+      const y = startY - Math.random() * 26;
+      const sway = (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 18);
+      const driftX = (Math.random() - 0.5) * 34;
+      const rot = (Math.random() - 0.5) * 26;
+      const size = 26 + Math.floor(Math.random() * 12);
+      const delayMs = i * 85 + Math.floor(Math.random() * 65);
+
+      el.style.left = `${Math.round(x)}px`;
+      el.style.top = `${Math.round(y)}px`;
+      el.style.fontSize = `${size}px`;
+      el.style.animationDelay = `${delayMs}ms`;
+      el.style.setProperty('--wt-sway', `${sway.toFixed(1)}px`);
+      el.style.setProperty('--wt-drift-x', `${driftX.toFixed(1)}px`);
+      el.style.setProperty('--wt-rot', `${rot.toFixed(1)}deg`);
+
+      const removeSelf = () => {
+        if (el.parentElement) {
+          el.remove();
+        }
+      };
+      el.addEventListener('animationend', removeSelf, { once: true });
+      setTimeout(removeSelf, 2700 + delayMs);
+
+      layer.appendChild(el);
+    }
+  }
+
+  function postMessageToIframe(payload) {
+    if (!drawerIframe || !drawerIframe.contentWindow) {
+      return;
+    }
+    try {
+      drawerIframe.contentWindow.postMessage(payload, EXTENSION_ORIGIN);
+    } catch (_err) {
+      // Iframe may still be initializing.
+    }
+  }
+
+  function updateUnreadBadgeUI() {
+    if (!unreadBadgeEl) {
+      return;
+    }
+    if (unreadCount <= 0) {
+      unreadBadgeEl.textContent = '';
+      unreadBadgeEl.classList.add('wt-badge-hidden');
+      return;
+    }
+    unreadBadgeEl.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+    unreadBadgeEl.classList.remove('wt-badge-hidden');
+  }
+
+  function setDrawerCollapsed(collapsed) {
+    isDrawerCollapsed = Boolean(collapsed);
+    if (!drawerContainer || !drawerEdgeTab) {
+      return;
+    }
+    if (isDrawerCollapsed) {
+      drawerContainer.classList.add('wt-drawer-collapsed');
+      drawerEdgeTab.classList.remove('wt-edge-hidden');
+    } else {
+      unreadCount = 0;
+      updateUnreadBadgeUI();
+      drawerContainer.classList.remove('wt-drawer-collapsed');
+      drawerEdgeTab.classList.add('wt-edge-hidden');
+    }
+    postMessageToIframe({
+      source: 'wt-drawer-host',
+      type: 'DRAWER_STATE',
+      collapsed: isDrawerCollapsed,
+    });
+  }
+
+  function createEdgeTabIcon() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('class', 'wt-edge-icon');
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function ensureDrawer() {
+    ensureOverlayStyles();
+    const mountTarget = document.documentElement || document.body;
+    if (!mountTarget) {
+      return null;
+    }
+
+    if (!drawerContainer || !document.contains(drawerContainer)) {
+      drawerContainer = document.createElement('div');
+      drawerContainer.id = DRAWER_CONTAINER_ID;
+      drawerContainer.className = 'wt-drawer-collapsed';
+
+      drawerIframe = document.createElement('iframe');
+      drawerIframe.id = DRAWER_IFRAME_ID;
+      drawerIframe.src = SIDEPANEL_URL;
+      drawerIframe.setAttribute('allow', 'camera; microphone; autoplay; clipboard-write');
+      drawerIframe.setAttribute('title', 'WatchTogether Live');
+
+      drawerContainer.appendChild(drawerIframe);
+      mountTarget.appendChild(drawerContainer);
+    }
+
+    if (!drawerEdgeTab || !document.contains(drawerEdgeTab)) {
+      drawerEdgeTab = document.createElement('button');
+      drawerEdgeTab.id = DRAWER_EDGE_TAB_ID;
+      drawerEdgeTab.type = 'button';
+      drawerEdgeTab.className = 'wt-edge-hidden';
+      drawerEdgeTab.setAttribute('aria-label', 'Open WatchTogether Live drawer');
+
+      const chevron = document.createElement('span');
+      chevron.className = 'wt-edge-chevron';
+      chevron.textContent = '❮';
+
+      unreadBadgeEl = document.createElement('span');
+      unreadBadgeEl.id = UNREAD_BADGE_ID;
+      unreadBadgeEl.className = 'wt-badge-hidden';
+
+      drawerEdgeTab.appendChild(chevron);
+      drawerEdgeTab.appendChild(createEdgeTabIcon());
+      drawerEdgeTab.appendChild(unreadBadgeEl);
+
+      drawerEdgeTab.addEventListener('click', () => {
+        setDrawerCollapsed(false);
+      });
+
+      mountTarget.appendChild(drawerEdgeTab);
+    }
+
+    return drawerContainer;
+  }
+
+  function toggleDrawer() {
+    if (!drawerContainer || !document.contains(drawerContainer)) {
+      ensureDrawer();
+      setDrawerCollapsed(false);
+      return;
+    }
+    setDrawerCollapsed(!isDrawerCollapsed);
+  }
+
+  function getVideoStateResponse() {
+    const video = attachToBestVideo();
+    if (!video) {
+      return {
+        ok: true,
+        hasVideo: false,
+        url: window.location.href,
+        title: document.title,
+      };
+    }
+
+    return {
+      ok: true,
+      hasVideo: true,
+      currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+      duration: Number.isFinite(video.duration) ? video.duration : 0,
+      paused: Boolean(video.paused),
+      playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
+      url: window.location.href,
+      title: document.title,
+    };
+  }
+
+  window.addEventListener('message', (event) => {
+    if (!drawerIframe || event.source !== drawerIframe.contentWindow || event.origin !== EXTENSION_ORIGIN) {
+      return;
+    }
+    const data = event.data;
+    if (!data || typeof data !== 'object' || data.source !== 'wt-drawer-iframe') {
+      return;
+    }
+
+    if (data.type === 'IFRAME_READY') {
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'DRAWER_STATE',
+        collapsed: isDrawerCollapsed,
+      });
+      return;
+    }
+
+    if (data.type === 'HIDE_DRAWER') {
+      setDrawerCollapsed(true);
+      return;
+    }
+
+    if (data.type === 'OPEN_DRAWER') {
+      setDrawerCollapsed(false);
+      return;
+    }
+
+    if (data.type === 'CHAT_RECEIVED') {
+      if (isDrawerCollapsed) {
+        unreadCount += 1;
+        updateUnreadBadgeUI();
+      }
+      return;
+    }
+
+    if (data.type === 'EMOJI_REACTION') {
+      spawnEmojiReaction(data.emoji);
+      return;
+    }
+
+    if (data.type === 'SET_CAPTION' || data.type === 'RENDER_CAPTION') {
+      setCaptionText(data.text || '', data.speaker || '');
+      return;
+    }
+
+    if (data.type === 'CLEAR_CAPTION') {
+      setCaptionText('', '');
+      return;
+    }
+
+    if (data.type === 'GET_VIDEO_STATE' && data.requestId) {
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'VIDEO_RESPONSE',
+        requestId: data.requestId,
+        response: getVideoStateResponse(),
+      });
+      return;
+    }
+
+    if (data.type === 'REMOTE_VIDEO_COMMAND' && data.requestId) {
+      applyRemoteCommand(data).then((response) => {
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          type: 'VIDEO_RESPONSE',
+          requestId: data.requestId,
+          response,
+        });
+      });
+    }
+  });
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== 'string') {
       return false;
     }
 
-    if (message.type === 'GET_VIDEO_STATE') {
-      const video = attachToBestVideo();
-      if (!video) {
-        sendResponse({
-          ok: true,
-          hasVideo: false,
-          url: window.location.href,
-          title: document.title,
-        });
-        return false;
-      }
+    if (message.type === 'TOGGLE_DRAWER') {
+      toggleDrawer();
+      sendResponse({ ok: true, collapsed: isDrawerCollapsed });
+      return false;
+    }
 
-      sendResponse({
-        ok: true,
-        hasVideo: true,
-        currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-        duration: Number.isFinite(video.duration) ? video.duration : 0,
-        paused: Boolean(video.paused),
-        playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1,
-        url: window.location.href,
-        title: document.title,
-      });
+    if (message.type === 'EMOJI_REACTION') {
+      spawnEmojiReaction(message.emoji);
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'GET_VIDEO_STATE') {
+      sendResponse(getVideoStateResponse());
       return false;
     }
 
@@ -515,6 +992,8 @@
   });
 
   // Initial detection and reactive observers for YouTube SPA / dynamic HTML5 players.
+  ensureOverlayStyles();
+  ensureEmojiLayer();
   attachToBestVideo();
 
   const observer = new MutationObserver(() => {
@@ -529,15 +1008,19 @@
     });
   }
 
+  function handleFullscreenChange() {
+    ensureEmojiLayer();
+    if (activeVideo) {
+      ensureCaptionBox(activeVideo);
+      scheduleViewportReposition();
+    }
+  }
+
   window.addEventListener('yt-navigate-finish', scheduleVideoScan);
   window.addEventListener('popstate', scheduleVideoScan);
   window.addEventListener('hashchange', scheduleVideoScan);
   window.addEventListener('resize', scheduleViewportReposition, { passive: true });
   window.addEventListener('scroll', scheduleViewportReposition, { passive: true });
-  document.addEventListener('fullscreenchange', () => {
-    if (activeVideo) {
-      ensureCaptionBox(activeVideo);
-      scheduleViewportReposition();
-    }
-  });
+  document.addEventListener('fullscreenchange', handleFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 })();

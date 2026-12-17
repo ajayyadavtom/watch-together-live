@@ -29,5 +29,18 @@
       "js": ["content.js"],
       "run_at": "document_idle"
     }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "sidepanel.html",
+        "sidepanel.js",
+        "styles.css",
+        "peerjs.min.js",
+        "permissions.html",
+        "permissions.js"
+      ],
+      "matches": ["<all_urls>"]
+    }
   ]
 }

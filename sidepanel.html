@@ -8,246 +8,82 @@
   </head>
   <body>
     <div class="app-shell">
+      <!-- Compact 36px Header Bar -->
       <header class="app-header">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">WT</span>
           <div class="brand-copy">
             <h1 class="brand-title">WatchTogether</h1>
-            <span class="brand-subtitle">Live P2P Sync</span>
           </div>
-        </div>
-        <div class="header-actions">
           <div
             id="connection-badge"
             class="status-badge status-disconnected"
             role="status"
             aria-live="polite"
+            title="Connection status"
           >
             <span class="status-dot" aria-hidden="true"></span>
-            <span id="connection-badge-text">Disconnected</span>
+            <span id="connection-badge-text">Offline</span>
           </div>
+        </div>
+
+        <div class="header-actions">
+          <button
+            id="toggle-tools-btn"
+            class="icon-action-btn"
+            type="button"
+            aria-expanded="true"
+            aria-controls="tools-body"
+            title="Toggle Room, Sync &amp; Translate Tools"
+            aria-label="Toggle Room, Sync &amp; Translate Tools"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="21" x2="4" y2="14" />
+              <line x1="4" y1="10" x2="4" y2="3" />
+              <line x1="12" y1="21" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12" y2="3" />
+              <line x1="20" y1="21" x2="20" y2="16" />
+              <line x1="20" y1="12" x2="20" y2="3" />
+              <line x1="1" y1="14" x2="7" y2="14" />
+              <line x1="9" y1="8" x2="15" y2="8" />
+              <line x1="17" y1="16" x2="23" y2="16" />
+            </svg>
+          </button>
           <button
             id="toggle-settings-btn"
-            class="btn btn-ghost btn-xs settings-toggle-btn"
+            class="icon-action-btn"
             type="button"
             aria-expanded="false"
             aria-controls="settings-panel"
-            title="ICE / Metered TURN Settings"
+            title="Network &amp; ICE Settings"
+            aria-label="Network &amp; ICE Settings"
           >
-            Settings
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          <button
+            id="hide-drawer-btn"
+            class="icon-action-btn hide-drawer-btn"
+            type="button"
+            title="Hide drawer sideways"
+            aria-label="Hide drawer"
+          >
+            &#10095;
           </button>
         </div>
       </header>
 
-      <section class="meta-strip" aria-label="Profile and tab status">
-        <div class="name-field">
-          <label for="display-name-input" class="sr-only">Display Name</label>
-          <input
-            id="display-name-input"
-            class="name-input"
-            type="text"
-            maxlength="24"
-            placeholder="Your display name"
-            autocomplete="nickname"
-          />
-        </div>
-        <button
-          id="refresh-tab-btn"
-          class="tab-pill tab-pill-none"
-          type="button"
-          title="Click to re-check video player on active tab"
-        >
-          <span class="tab-pill-dot" aria-hidden="true"></span>
-          <span id="tab-video-status">Checking tab...</span>
-        </button>
-      </section>
-
-      <section id="settings-panel" class="settings-card hidden" aria-label="ICE and Metered TURN Settings">
-        <div class="settings-header">
-          <h2 class="settings-title">Network &amp; ICE Settings</h2>
-          <span id="ice-mode-badge" class="ice-badge">STUN only</span>
-        </div>
-        <p class="settings-note">
-          Default STUN: <code>stun:stun.l.google.com:19302</code>
-        </p>
-        <form id="settings-form" class="settings-form" novalidate>
-          <div class="settings-field">
-            <label for="turn-urls-input" class="settings-label">
-              Metered TURN URL(s) <span class="settings-optional">(optional)</span>
-            </label>
-            <input
-              id="turn-urls-input"
-              class="text-input input-compact"
-              type="text"
-              placeholder="turn:global.relay.metered.ca:80"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </div>
-          <div class="settings-row">
-            <div class="settings-field">
-              <label for="turn-username-input" class="settings-label">Username</label>
-              <input
-                id="turn-username-input"
-                class="text-input input-compact"
-                type="text"
-                placeholder="TURN username"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
-            <div class="settings-field">
-              <label for="turn-credential-input" class="settings-label">Credential</label>
-              <input
-                id="turn-credential-input"
-                class="text-input input-compact"
-                type="password"
-                placeholder="TURN credential"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
-          </div>
-          <div class="settings-actions">
-            <span id="settings-feedback" class="settings-feedback" aria-live="polite">
-              Saved in chrome.storage.local
-            </span>
-            <div class="settings-buttons">
-              <button id="clear-turn-btn" class="btn btn-ghost btn-xs" type="button">
-                Clear TURN
-              </button>
-              <button id="save-settings-btn" class="btn btn-primary btn-xs" type="submit">
-                Save
-              </button>
-            </div>
-          </div>
-        </form>
-      </section>
-
-      <section id="alert-banner" class="alert-banner hidden" role="alert">
-        <span id="alert-banner-text"></span>
-        <button id="alert-dismiss-btn" class="icon-btn" type="button" aria-label="Dismiss alert">
-          &times;
-        </button>
-      </section>
-
-      <section class="room-card" aria-label="Room controls">
-        <!-- Lobby View -->
-        <div id="room-lobby" class="room-lobby">
-          <button id="create-room-btn" class="btn btn-primary btn-full" type="button">
-            Create Room
-          </button>
-
-          <div class="divider">
-            <span>or join an existing room</span>
-          </div>
-
-          <form id="join-room-form" class="join-row" novalidate>
-            <label for="room-id-input" class="sr-only">Room ID</label>
-            <input
-              id="room-id-input"
-              class="text-input"
-              type="text"
-              placeholder="Enter Room ID (e.g. wt-7k9m2p)"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button id="join-room-btn" class="btn btn-secondary" type="submit">
-              Join
-            </button>
-          </form>
-        </div>
-
-        <!-- Active Room View -->
-        <div id="room-active" class="room-active hidden">
-          <div class="room-active-top">
-            <div class="room-code-group">
-              <span id="room-role-badge" class="role-chip">Host</span>
-              <code id="active-room-id" class="room-code">—</code>
-              <button
-                id="copy-room-btn"
-                class="btn btn-ghost btn-xs"
-                type="button"
-                title="Copy Room ID"
-              >
-                Copy
-              </button>
-            </div>
-            <span id="peer-count-label" class="peer-count">0 peers</span>
-          </div>
-
-          <div class="room-active-footer">
-            <span id="sync-activity-text" class="sync-activity">
-              Ready to sync playback
-            </span>
-            <div class="room-actions">
-              <button
-                id="sync-now-btn"
-                class="btn btn-ghost btn-xs"
-                type="button"
-                title="Push current tab timestamp and play/pause state to room"
-              >
-                Sync Now
-              </button>
-              <button id="leave-room-btn" class="btn btn-danger btn-xs" type="button">
-                Leave
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="translation-controls" aria-label="Live translation">
-        <div class="control-row">
-          <label for="translate-toggle" class="control-label">Live Translate</label>
-          <input type="checkbox" id="translate-toggle" class="toggle-input" />
-        </div>
-        <div class="control-row">
-          <label for="source-lang-select" class="control-label">Source Language</label>
-          <select id="source-lang-select" class="text-input">
-            <option value="te-IN">Telugu (te-IN)</option>
-            <option value="kn-IN">Kannada (kn-IN)</option>
-            <option value="hi-IN">Hindi (hi-IN)</option>
-            <option value="auto">Auto Detect</option>
-          </select>
-        </div>
-        <div class="control-row">
-          <label for="target-lang-select" class="control-label">Subtitle Language</label>
-          <select id="target-lang-select" class="text-input">
-            <option value="tl">Tagalog</option>
-            <option value="en">English</option>
-          </select>
-        </div>
-        <div class="control-row">
-          <label for="sarvam-api-key" class="control-label">Sarvam API Key</label>
-          <input id="sarvam-api-key" class="text-input" type="password" placeholder="Enter your API key" autocomplete="off" />
-        </div>
-      </section>
-
-      <section id="call-panel" class="call-card" aria-label="Voice and video call">
-        <div class="call-header">
-          <div class="call-heading">
-            <h2 class="call-title">Voice &amp; Video</h2>
-            <span id="call-status-text" class="call-status-text">Idle</span>
-          </div>
-          <button
-            id="grant-media-btn"
-            class="btn btn-ghost btn-xs grant-media-btn"
-            type="button"
-            title="Open extension tab to allow microphone and camera access"
-          >
-            <span id="media-perm-dot" class="media-perm-dot" aria-hidden="true"></span>
-            <span>Grant Mic/Cam</span>
-          </button>
-        </div>
-
+      <!-- Top Compact Video Call Strip (~98px) -->
+      <section id="call-panel" class="call-strip" aria-label="Voice and video call">
         <div id="incoming-call-bar" class="incoming-call-bar hidden" role="status" aria-live="polite">
           <span id="incoming-call-text" class="incoming-call-text">Incoming call...</span>
           <div class="incoming-call-actions">
-            <button id="answer-call-btn" class="btn btn-primary btn-xs" type="button">
+            <button id="answer-call-btn" class="btn btn-primary btn-xxs" type="button">
               Answer
             </button>
-            <button id="decline-call-btn" class="btn btn-danger btn-xs" type="button">
+            <button id="decline-call-btn" class="btn btn-danger btn-xxs" type="button">
               Decline
             </button>
           </div>
@@ -263,10 +99,10 @@
               muted
             ></video>
             <div id="local-video-placeholder" class="video-placeholder">
-              Local (Muted)
+              Me (Muted)
             </div>
             <div class="video-overlay-bar">
-              <span id="local-video-label" class="video-label">You</span>
+              <span id="local-video-label" class="video-label">Me</span>
               <span id="local-state-badges" class="video-state-badges"></span>
             </div>
           </div>
@@ -279,72 +115,340 @@
               playsinline
             ></video>
             <div id="remote-video-placeholder" class="video-placeholder">
-              Remote
+              Partner
             </div>
             <div class="video-overlay-bar">
-              <span id="remote-video-label" class="video-label">Remote</span>
+              <span id="remote-video-label" class="video-label">Partner</span>
               <span id="remote-state-badges" class="video-state-badges"></span>
             </div>
           </div>
         </div>
 
-        <div class="call-controls">
+        <div class="call-controls-bar">
+          <button
+            id="mute-mic-btn"
+            class="btn btn-secondary btn-xxs call-ctrl-btn"
+            type="button"
+            aria-pressed="false"
+            disabled
+            title="Mute or unmute microphone"
+          >
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="23" />
+              <line x1="8" y1="23" x2="16" y2="23" />
+            </svg>
+            <span id="mute-mic-label">Mic</span>
+          </button>
+
+          <button
+            id="toggle-cam-btn"
+            class="btn btn-secondary btn-xxs call-ctrl-btn"
+            type="button"
+            aria-pressed="false"
+            disabled
+            title="Turn camera on or off"
+          >
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="23 7 16 12 23 17 23 7" />
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+            </svg>
+            <span id="toggle-cam-label">Cam</span>
+          </button>
+
           <button
             id="call-toggle-btn"
-            class="btn btn-primary btn-sm call-toggle-btn"
+            class="btn btn-primary btn-xxs call-ctrl-btn call-toggle-btn"
             type="button"
             title="Start a P2P voice &amp; video call"
           >
-            Start Call
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+            </svg>
+            <span id="call-toggle-label">Call</span>
           </button>
+
           <button
-            id="mute-mic-btn"
-            class="btn btn-secondary btn-sm"
+            id="grant-media-btn"
+            class="btn btn-ghost btn-xxs grant-media-btn"
             type="button"
-            aria-pressed="false"
-            disabled
+            title="Allow microphone and camera permissions"
+            aria-label="Grant Mic and Camera Permissions"
           >
-            Mute Mic
+            <span id="media-perm-dot" class="media-perm-dot" aria-hidden="true"></span>
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            <span>Perm</span>
           </button>
-          <button
-            id="toggle-cam-btn"
-            class="btn btn-secondary btn-sm"
-            type="button"
-            aria-pressed="false"
-            disabled
-          >
-            Camera Off
-          </button>
+
+          <span id="call-status-text" class="call-status-pill">Idle</span>
         </div>
       </section>
 
+      <section id="alert-banner" class="alert-banner hidden" role="alert">
+        <span id="alert-banner-text"></span>
+        <button id="alert-dismiss-btn" class="icon-btn" type="button" aria-label="Dismiss alert">
+          &times;
+        </button>
+      </section>
+
+      <!-- Collapsible Tools Accordion (Room / Sync / Share / Live Translate / Settings) -->
+      <section id="tools-accordion" class="tools-accordion" aria-label="Room, sync, translation and settings">
+        <div class="tools-bar">
+          <button
+            id="tools-toggle-bar"
+            class="tools-bar-btn"
+            type="button"
+            aria-expanded="true"
+            aria-controls="tools-body"
+          >
+            <span id="tools-summary-text" class="tools-summary-text">Room &amp; Tools</span>
+            <span id="tools-chevron" class="tools-chevron" aria-hidden="true">&#9662;</span>
+          </button>
+          <div class="tools-quick-actions">
+            <button
+              id="refresh-tab-btn"
+              class="tab-pill tab-pill-none"
+              type="button"
+              title="Click to re-check video player on active tab"
+            >
+              <span class="tab-pill-dot" aria-hidden="true"></span>
+              <span id="tab-video-status">No video</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="tools-body" class="tools-body">
+          <!-- Profile Name -->
+          <div class="tools-row">
+            <label for="display-name-input" class="tools-label">Name</label>
+            <input
+              id="display-name-input"
+              class="text-input input-compact"
+              type="text"
+              maxlength="24"
+              placeholder="Your display name"
+              autocomplete="nickname"
+            />
+          </div>
+
+          <!-- Room Lobby / Active Room -->
+          <div class="room-card">
+            <div id="room-lobby" class="room-lobby">
+              <button id="create-room-btn" class="btn btn-primary btn-sm btn-full" type="button">
+                Create Room
+              </button>
+              <form id="join-room-form" class="join-row" novalidate>
+                <label for="room-id-input" class="sr-only">Room ID</label>
+                <input
+                  id="room-id-input"
+                  class="text-input input-compact"
+                  type="text"
+                  placeholder="Enter Room ID (e.g. wt-7k9m2p)"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button id="join-room-btn" class="btn btn-secondary btn-sm" type="submit">
+                  Join
+                </button>
+              </form>
+            </div>
+
+            <div id="room-active" class="room-active hidden">
+              <div class="room-active-top">
+                <div class="room-code-group">
+                  <span id="room-role-badge" class="role-chip">Host</span>
+                  <code id="active-room-id" class="room-code">—</code>
+                  <button
+                    id="copy-room-btn"
+                    class="btn btn-ghost btn-xxs"
+                    type="button"
+                    title="Copy Room ID"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <span id="peer-count-label" class="peer-count">0 peers</span>
+                <button id="leave-room-btn" class="btn btn-danger btn-xxs" type="button">
+                  Leave
+                </button>
+              </div>
+              <span id="sync-activity-text" class="sync-activity">
+                Ready to sync playback
+              </span>
+            </div>
+          </div>
+
+          <!-- Sync & Share Video Controls -->
+          <div class="tools-group">
+            <div class="control-row">
+              <label for="auto-sync-toggle" class="control-label">Auto-Sync Playback</label>
+              <input type="checkbox" id="auto-sync-toggle" class="toggle-input" checked />
+            </div>
+            <div class="tools-btn-row">
+              <button
+                id="share-video-btn"
+                class="btn btn-secondary btn-xs"
+                type="button"
+                title="Share current tab video link &amp; timestamp with room"
+              >
+                Share Video
+              </button>
+              <button
+                id="sync-now-btn"
+                class="btn btn-ghost btn-xs"
+                type="button"
+                title="Push current tab timestamp and play/pause state to room"
+              >
+                Sync Now
+              </button>
+            </div>
+          </div>
+
+          <!-- Live Translation Controls -->
+          <div class="tools-group translation-controls" aria-label="Live translation">
+            <div class="control-row">
+              <label for="translate-toggle" class="control-label">Live Translate</label>
+              <input type="checkbox" id="translate-toggle" class="toggle-input" />
+            </div>
+            <div class="control-row">
+              <label for="source-lang-select" class="control-label">Source</label>
+              <select id="source-lang-select" class="text-input input-compact">
+                <option value="te-IN">Telugu (te-IN)</option>
+                <option value="kn-IN">Kannada (kn-IN)</option>
+                <option value="hi-IN">Hindi (hi-IN)</option>
+                <option value="auto">Auto Detect</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label for="target-lang-select" class="control-label">Subtitles</label>
+              <select id="target-lang-select" class="text-input input-compact">
+                <option value="tl">Tagalog</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label for="sarvam-api-key" class="control-label">Sarvam Key</label>
+              <input
+                id="sarvam-api-key"
+                class="text-input input-compact"
+                type="password"
+                placeholder="Enter your API key"
+                autocomplete="off"
+              />
+            </div>
+          </div>
+
+          <!-- API & ICE / Metered TURN Settings -->
+          <section id="settings-panel" class="settings-card hidden" aria-label="ICE and Metered TURN Settings">
+            <div class="settings-header">
+              <h2 class="settings-title">ICE / Metered TURN</h2>
+              <span id="ice-mode-badge" class="ice-badge">STUN only</span>
+            </div>
+            <p class="settings-note">
+              STUN: <code>stun:stun.l.google.com:19302</code>
+            </p>
+            <form id="settings-form" class="settings-form" novalidate>
+              <div class="settings-field">
+                <label for="turn-urls-input" class="settings-label">
+                  Metered TURN URL(s) <span class="settings-optional">(optional)</span>
+                </label>
+                <input
+                  id="turn-urls-input"
+                  class="text-input input-compact"
+                  type="text"
+                  placeholder="turn:global.relay.metered.ca:80"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="settings-row">
+                <div class="settings-field">
+                  <label for="turn-username-input" class="settings-label">Username</label>
+                  <input
+                    id="turn-username-input"
+                    class="text-input input-compact"
+                    type="text"
+                    placeholder="TURN username"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </div>
+                <div class="settings-field">
+                  <label for="turn-credential-input" class="settings-label">Credential</label>
+                  <input
+                    id="turn-credential-input"
+                    class="text-input input-compact"
+                    type="password"
+                    placeholder="TURN credential"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </div>
+              </div>
+              <div class="settings-actions">
+                <span id="settings-feedback" class="settings-feedback" aria-live="polite">
+                  Saved locally
+                </span>
+                <div class="settings-buttons">
+                  <button id="clear-turn-btn" class="btn btn-ghost btn-xxs" type="button">
+                    Clear
+                  </button>
+                  <button id="save-settings-btn" class="btn btn-primary btn-xxs" type="submit">
+                    Save
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+        </div>
+      </section>
+
+      <!-- Main Tall Chat Area -->
       <section class="chat-panel" aria-label="Live room chat">
         <div class="chat-header">
           <h2 class="chat-title">Live Chat</h2>
-          <span id="chat-hint" class="chat-hint">PeerJS DataChannel</span>
+          <span id="chat-hint" class="chat-hint">PeerJS P2P</span>
         </div>
 
         <div id="chat-messages" class="chat-messages" role="log" aria-live="polite">
           <div id="chat-empty-state" class="chat-empty-state">
-            Create or join a room to watch videos in sync and chat in real time.
+            Create or join a room to watch in sync, call, react with emojis, and chat live.
           </div>
         </div>
 
-        <form id="chat-form" class="chat-composer" novalidate>
-          <label for="chat-input" class="sr-only">Message</label>
-          <input
-            id="chat-input"
-            class="text-input chat-input"
-            type="text"
-            maxlength="500"
-            placeholder="Connect with a peer to chat..."
-            autocomplete="off"
-            disabled
-          />
-          <button id="chat-send-btn" class="btn btn-primary" type="submit" disabled>
-            Send
-          </button>
-        </form>
+        <!-- Bottom Bar: Emoji Reactions + Chat Composer -->
+        <div class="chat-bottom-bar">
+          <div id="emoji-bar" class="emoji-bar" role="group" aria-label="Emoji reactions">
+            <button class="emoji-btn" type="button" data-emoji="❤️" title="React ❤️">❤️</button>
+            <button class="emoji-btn" type="button" data-emoji="😂" title="React 😂">😂</button>
+            <button class="emoji-btn" type="button" data-emoji="😭" title="React 😭">😭</button>
+            <button class="emoji-btn" type="button" data-emoji="🔥" title="React 🔥">🔥</button>
+            <button class="emoji-btn" type="button" data-emoji="😱" title="React 😱">😱</button>
+            <button class="emoji-btn" type="button" data-emoji="🥰" title="React 🥰">🥰</button>
+            <button class="emoji-btn" type="button" data-emoji="👏" title="React 👏">👏</button>
+            <button class="emoji-btn" type="button" data-emoji="🍿" title="React 🍿">🍿</button>
+          </div>
+
+          <form id="chat-form" class="chat-composer" novalidate>
+            <label for="chat-input" class="sr-only">Message</label>
+            <input
+              id="chat-input"
+              class="text-input chat-input"
+              type="text"
+              maxlength="500"
+              placeholder="Connect with a peer to chat..."
+              autocomplete="off"
+              disabled
+            />
+            <button id="chat-send-btn" class="btn btn-primary btn-sm" type="submit" disabled>
+              Send
+            </button>
+          </form>
+        </div>
       </section>
     </div>
 

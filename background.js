@@ -4,7 +4,7 @@ const SARVAM_KEY = 'wt_sarvam_api_key';
 
 function configureSidePanelBehavior() {
   if (chrome.sidePanel?.setPanelBehavior) {
-    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
+    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((error) => {
       console.error('[WatchTogether] Failed to set sidePanel behavior:', error);
     });
   }
@@ -13,6 +13,27 @@ function configureSidePanelBehavior() {
 chrome.runtime.onInstalled.addListener(configureSidePanelBehavior);
 chrome.runtime.onStartup.addListener(configureSidePanelBehavior);
 configureSidePanelBehavior();
+
+chrome.action.onClicked.addListener(async (tab) => {
+  if (!tab || typeof tab.id !== 'number') {
+    return;
+  }
+  try {
+    await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' });
+  } catch (_err) {
+    if (/^https?:\/\//i.test(tab.url || '') && chrome.scripting?.executeScript) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ['content.js'],
+        });
+        await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_DRAWER' });
+      } catch (injectErr) {
+        console.warn('[WatchTogether] Failed to toggle drawer on tab:', injectErr);
+      }
+    }
+  }
+});
 
 async function ensureOffscreenDocument() {
   if (chrome.offscreen.hasDocument && await chrome.offscreen.hasDocument()) return;
@@ -23,12 +44,15 @@ async function ensureOffscreenDocument() {
   });
 }
 
-async function startTranslation(message) {
+async function startTranslation(message, sender) {
   if (!chrome.tabCapture?.getMediaStreamId || !chrome.offscreen) {
     throw new Error('This Chrome version does not support tab audio capture.');
   }
-  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const tab = tabs[0];
+  let tab = sender && sender.tab && typeof sender.tab.id === 'number' ? sender.tab : null;
+  if (!tab) {
+    const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    tab = tabs[0] || null;
+  }
   if (!tab || typeof tab.id !== 'number' || !/^https?:/.test(tab.url || '')) {
     throw new Error('Open a video page in the active tab before starting translation.');
   }
@@ -69,14 +93,14 @@ async function updateTranslationConfig(config = {}) {
   return result || { ok: true };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
   if (message.type === 'PING_BACKGROUND') {
     sendResponse({ ok: true });
     return false;
   }
   if (message.type === 'START_TRANSLATION') {
-    startTranslation(message).then(sendResponse).catch((error) => {
+    startTranslation(message, sender).then(sendResponse).catch((error) => {
       console.error('[WatchTogether] Failed to start translation:', error);
       sendResponse({ ok: false, error: error.message || 'Failed to start live translation.' });
     });
