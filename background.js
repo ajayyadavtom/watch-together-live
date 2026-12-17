@@ -1,98 +1,203 @@
-/** WatchTogether Live MV3 service worker. */
-const OFFSCREEN_PATH = 'offscreen.html';
-const SARVAM_KEY = 'wt_sarvam_api_key';
+/**
+ * WatchTogether Live — MV3 Service Worker
+ * Configures action-click side panel behavior, coordinates the offscreen
+ * audio-capture document, and brokers tabCapture streamIds for the
+ * Live Translate (Sarvam) pipeline.
+ */
 
-function configureSidePanelBehavior() {
-  if (chrome.sidePanel?.setPanelBehavior) {
-    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
-      console.error('[WatchTogether] Failed to set sidePanel behavior:', error);
-    });
+const OFFSCREEN_PATH = 'offscreen.html';
+const ACTIVE_TAB_HINT =
+  "Click the extension icon in Chrome's toolbar once on this video tab, then toggle Live Translate ON again.";
+
+function describeTabCaptureError(message) {
+  const normalized = String(message || '').toLowerCase();
+  // Chrome rejects getMediaStreamId when activeTab was not invoked on the
+  // target tab (e.g. the panel was opened without clicking the toolbar icon
+  // on that page, or the user navigated since).
+  if (
+    normalized.includes('invoke') ||
+    normalized.includes('invoked') ||
+    normalized.includes('active tab') ||
+    normalized.includes('activetab') ||
+    normalized.includes('user gesture') ||
+    normalized.includes('cannot access')
+  ) {
+    return ACTIVE_TAB_HINT;
   }
+  return message || 'Tab capture failed.';
 }
 
-chrome.runtime.onInstalled.addListener(configureSidePanelBehavior);
-chrome.runtime.onStartup.addListener(configureSidePanelBehavior);
+function configureSidePanelBehavior() {
+  if (!chrome.sidePanel || !chrome.sidePanel.setPanelBehavior) {
+    return;
+  }
+
+  chrome.sidePanel
+    .setPanelBehavior({ openPanelOnActionClick: true })
+    .catch((error) => {
+      console.error('[WatchTogether] Failed to set sidePanel behavior:', error);
+    });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  configureSidePanelBehavior();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  configureSidePanelBehavior();
+});
+
+// Ensure panel behavior is configured whenever the service worker spins up.
 configureSidePanelBehavior();
 
+/* ── Live Translate: offscreen document + tabCapture orchestration ────── */
+
+async function hasOffscreenDocument() {
+  if (chrome.runtime.getContexts) {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+    });
+    return Array.isArray(contexts) && contexts.length > 0;
+  }
+
+  // Fallback for older Chrome builds.
+  if (self.clients && self.clients.matchAll) {
+    const clients = await self.clients.matchAll({ includeUncontrolled: true });
+    return clients.some((client) => client.url && client.url.endsWith(OFFSCREEN_PATH));
+  }
+  return false;
+}
+
 async function ensureOffscreenDocument() {
-  if (chrome.offscreen.hasDocument && await chrome.offscreen.hasDocument()) return;
+  if (await hasOffscreenDocument()) {
+    return;
+  }
+
   await chrome.offscreen.createDocument({
     url: OFFSCREEN_PATH,
-    reasons: ['USER_MEDIA'],
-    justification: 'Capture the active tab audio for live speech translation and play it through to preserve movie audio.',
+    reasons: ['AUDIO_CAPTURE'],
+    justification:
+      'Capture tab audio and stream 16kHz PCM to Sarvam for live translated captions.',
+  });
+
+  // Give the fresh document a moment to register its message listener.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+}
+
+function getTabCaptureStreamId(targetTabId) {
+  return new Promise((resolve, reject) => {
+    try {
+      chrome.tabCapture.getMediaStreamId({ targetTabId }, (streamId) => {
+        const err = chrome.runtime.lastError;
+        if (err) {
+          reject(new Error(err.message || 'tabCapture failed.'));
+        } else if (!streamId) {
+          reject(new Error('No capture stream id was returned for this tab.'));
+        } else {
+          resolve(streamId);
+        }
+      });
+    } catch (err) {
+      reject(err);
+    }
   });
 }
 
-async function startTranslation(message) {
-  if (!chrome.tabCapture?.getMediaStreamId || !chrome.offscreen) {
-    throw new Error('This Chrome version does not support tab audio capture.');
-  }
-  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const tab = tabs[0];
-  if (!tab || typeof tab.id !== 'number' || !/^https?:/.test(tab.url || '')) {
-    throw new Error('Open a video page in the active tab before starting translation.');
-  }
-  const stored = await chrome.storage.local.get(SARVAM_KEY);
-  const apiKey = String(stored[SARVAM_KEY] || message.config?.apiKey || '').trim();
-  if (!apiKey) throw new Error('Enter a Sarvam API key before starting translation.');
-
-  await ensureOffscreenDocument();
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-  const config = {
-    streamId,
-    apiKey,
-    sourceLang: message.config?.sourceLang || 'te-IN',
-    targetLang: message.config?.targetLang || 'tl',
-  };
-  const result = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_START', config });
-  if (!result?.ok) throw new Error(result?.error || 'Offscreen audio capture could not start.');
-  return { ok: true };
-}
-
-async function stopTranslation() {
-  if (chrome.offscreen?.hasDocument && await chrome.offscreen.hasDocument()) {
+function sendMessageToOffscreen(payload) {
+  return new Promise((resolve, reject) => {
     try {
-      await chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' });
-    } catch (_error) {
-      // The offscreen page may already have been closed.
+      chrome.runtime.sendMessage(payload, (response) => {
+        const err = chrome.runtime.lastError;
+        if (err) {
+          reject(new Error(err.message));
+        } else {
+          resolve(response);
+        }
+      });
+    } catch (err) {
+      reject(err);
     }
-    await chrome.offscreen.closeDocument();
+  });
+}
+
+async function handleLiveTranslateStart(message) {
+  await ensureOffscreenDocument();
+  let streamId;
+  try {
+    streamId = await getTabCaptureStreamId(message.tabId);
+  } catch (err) {
+    throw new Error(describeTabCaptureError(err && err.message ? err.message : ''));
+  }
+  return sendMessageToOffscreen({
+    type: 'START_CAPTURE',
+    streamId,
+    language: message.language,
+    subtitle: message.subtitle,
+    apiKey: message.apiKey,
+  });
+}
+
+async function handleLiveTranslateStop() {
+  try {
+    if (await hasOffscreenDocument()) {
+      await sendMessageToOffscreen({ type: 'STOP_CAPTURE' });
+      await chrome.offscreen.closeDocument();
+    }
+  } catch (err) {
+    console.warn('[WatchTogether] Live translate stop issue:', err);
   }
   return { ok: true };
 }
 
-async function updateTranslationConfig(config = {}) {
-  if (!chrome.offscreen?.hasDocument || !await chrome.offscreen.hasDocument()) {
-    return { ok: false, error: 'Translation is not running.' };
+async function handleLiveTranslateConfig(message) {
+  if (!(await hasOffscreenDocument())) {
+    return { ok: false, error: 'NOT_CAPTURING' };
   }
-  const result = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_CONFIG', config });
-  return result || { ok: true };
+  return sendMessageToOffscreen({
+    type: 'LIVE_TRANSLATE_CONFIG',
+    language: message.language,
+    subtitle: message.subtitle,
+  });
 }
+
+/* ── Message routing ──────────────────────────────────────────────────── */
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || typeof message.type !== 'string') return false;
+  if (!message || typeof message.type !== 'string') {
+    return false;
+  }
+
   if (message.type === 'PING_BACKGROUND') {
     sendResponse({ ok: true });
     return false;
   }
-  if (message.type === 'START_TRANSLATION') {
-    startTranslation(message).then(sendResponse).catch((error) => {
-      console.error('[WatchTogether] Failed to start translation:', error);
-      sendResponse({ ok: false, error: error.message || 'Failed to start live translation.' });
-    });
+
+  if (message.type === 'LIVE_TRANSLATE_START') {
+    handleLiveTranslateStart(message)
+      .then(sendResponse)
+      .catch((err) => {
+        sendResponse({
+          ok: false,
+          error: 'LIVE_TRANSLATE_START_FAILED',
+          message: err && err.message ? err.message : 'Failed to start live translate.',
+        });
+      });
     return true;
   }
-  if (message.type === 'STOP_TRANSLATION') {
-    stopTranslation().then(sendResponse).catch((error) => {
-      sendResponse({ ok: false, error: error.message || 'Failed to stop live translation.' });
-    });
+
+  if (message.type === 'LIVE_TRANSLATE_STOP') {
+    handleLiveTranslateStop()
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: true }));
     return true;
   }
-  if (message.type === 'UPDATE_TRANSLATION_CONFIG') {
-    updateTranslationConfig(message.config).then(sendResponse).catch((error) => {
-      sendResponse({ ok: false, error: error.message || 'Failed to update translation settings.' });
-    });
+
+  if (message.type === 'LIVE_TRANSLATE_CONFIG') {
+    handleLiveTranslateConfig(message)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
+
   return false;
 });

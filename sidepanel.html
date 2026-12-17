@@ -16,26 +16,14 @@
             <span class="brand-subtitle">Live P2P Sync</span>
           </div>
         </div>
-        <div class="header-actions">
-          <div
-            id="connection-badge"
-            class="status-badge status-disconnected"
-            role="status"
-            aria-live="polite"
-          >
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="connection-badge-text">Disconnected</span>
-          </div>
-          <button
-            id="toggle-settings-btn"
-            class="btn btn-ghost btn-xs settings-toggle-btn"
-            type="button"
-            aria-expanded="false"
-            aria-controls="settings-panel"
-            title="ICE / Metered TURN Settings"
-          >
-            Settings
-          </button>
+        <div
+          id="connection-badge"
+          class="status-badge status-disconnected"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-badge-text">Disconnected</span>
         </div>
       </header>
 
@@ -60,68 +48,6 @@
           <span class="tab-pill-dot" aria-hidden="true"></span>
           <span id="tab-video-status">Checking tab...</span>
         </button>
-      </section>
-
-      <section id="settings-panel" class="settings-card hidden" aria-label="ICE and Metered TURN Settings">
-        <div class="settings-header">
-          <h2 class="settings-title">Network &amp; ICE Settings</h2>
-          <span id="ice-mode-badge" class="ice-badge">STUN only</span>
-        </div>
-        <p class="settings-note">
-          Default STUN: <code>stun:stun.l.google.com:19302</code>
-        </p>
-        <form id="settings-form" class="settings-form" novalidate>
-          <div class="settings-field">
-            <label for="turn-urls-input" class="settings-label">
-              Metered TURN URL(s) <span class="settings-optional">(optional)</span>
-            </label>
-            <input
-              id="turn-urls-input"
-              class="text-input input-compact"
-              type="text"
-              placeholder="turn:global.relay.metered.ca:80"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </div>
-          <div class="settings-row">
-            <div class="settings-field">
-              <label for="turn-username-input" class="settings-label">Username</label>
-              <input
-                id="turn-username-input"
-                class="text-input input-compact"
-                type="text"
-                placeholder="TURN username"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
-            <div class="settings-field">
-              <label for="turn-credential-input" class="settings-label">Credential</label>
-              <input
-                id="turn-credential-input"
-                class="text-input input-compact"
-                type="password"
-                placeholder="TURN credential"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
-          </div>
-          <div class="settings-actions">
-            <span id="settings-feedback" class="settings-feedback" aria-live="polite">
-              Saved in chrome.storage.local
-            </span>
-            <div class="settings-buttons">
-              <button id="clear-turn-btn" class="btn btn-ghost btn-xs" type="button">
-                Clear TURN
-              </button>
-              <button id="save-settings-btn" class="btn btn-primary btn-xs" type="submit">
-                Save
-              </button>
-            </div>
-          </div>
-        </form>
       </section>
 
       <section id="alert-banner" class="alert-banner hidden" role="alert">
@@ -197,124 +123,39 @@
         </div>
       </section>
 
-      <section class="translation-controls" aria-label="Live translation">
-        <div class="control-row">
-          <label for="translate-toggle" class="control-label">Live Translate</label>
-          <input type="checkbox" id="translate-toggle" class="toggle-input" />
+      <section class="translate-card" aria-label="Live translate captions">
+        <div class="translate-header">
+          <h2 class="translate-title">Live Translate</h2>
+          <label class="switch" for="live-translate-toggle">
+            <input id="live-translate-toggle" type="checkbox" />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="sr-only">Toggle live translate</span>
+          </label>
         </div>
-        <div class="control-row">
-          <label for="source-lang-select" class="control-label">Source Language</label>
-          <select id="source-lang-select" class="text-input">
-            <option value="te-IN">Telugu (te-IN)</option>
-            <option value="kn-IN">Kannada (kn-IN)</option>
-            <option value="hi-IN">Hindi (hi-IN)</option>
-            <option value="auto">Auto Detect</option>
-          </select>
-        </div>
-        <div class="control-row">
-          <label for="target-lang-select" class="control-label">Subtitle Language</label>
-          <select id="target-lang-select" class="text-input">
-            <option value="tl">Tagalog</option>
-            <option value="en">English</option>
-          </select>
-        </div>
-        <div class="control-row">
-          <label for="sarvam-api-key" class="control-label">Sarvam API Key</label>
-          <input id="sarvam-api-key" class="text-input" type="password" placeholder="Enter your API key" autocomplete="off" />
-        </div>
-      </section>
 
-      <section id="call-panel" class="call-card" aria-label="Voice and video call">
-        <div class="call-header">
-          <div class="call-heading">
-            <h2 class="call-title">Voice &amp; Video</h2>
-            <span id="call-status-text" class="call-status-text">Idle</span>
+        <p id="live-translate-status" class="translate-status">
+          Off — turn on to caption this tab's audio.
+        </p>
+
+        <p id="live-caption-preview" class="translate-caption-preview hidden"></p>
+
+        <div class="translate-options">
+          <div class="option-field">
+            <label for="spoken-lang-select">Spoken language</label>
+            <select id="spoken-lang-select" class="select-input" disabled>
+              <option value="te-IN" selected>Telugu</option>
+              <option value="kn-IN">Kannada</option>
+              <option value="hi-IN">Hindi</option>
+              <option value="unknown">Auto-detect</option>
+            </select>
           </div>
-          <button
-            id="grant-media-btn"
-            class="btn btn-ghost btn-xs grant-media-btn"
-            type="button"
-            title="Open extension tab to allow microphone and camera access"
-          >
-            <span id="media-perm-dot" class="media-perm-dot" aria-hidden="true"></span>
-            <span>Grant Mic/Cam</span>
-          </button>
-        </div>
-
-        <div id="incoming-call-bar" class="incoming-call-bar hidden" role="status" aria-live="polite">
-          <span id="incoming-call-text" class="incoming-call-text">Incoming call...</span>
-          <div class="incoming-call-actions">
-            <button id="answer-call-btn" class="btn btn-primary btn-xs" type="button">
-              Answer
-            </button>
-            <button id="decline-call-btn" class="btn btn-danger btn-xs" type="button">
-              Decline
-            </button>
+          <div class="option-field">
+            <label for="subtitle-lang-select">Subtitles</label>
+            <select id="subtitle-lang-select" class="select-input" disabled>
+              <option value="tagalog" selected>Tagalog</option>
+              <option value="english">English</option>
+            </select>
           </div>
-        </div>
-
-        <div class="video-grid">
-          <div id="local-video-tile" class="video-tile">
-            <video
-              id="local-video"
-              class="call-video call-video-local"
-              autoplay
-              playsinline
-              muted
-            ></video>
-            <div id="local-video-placeholder" class="video-placeholder">
-              Local (Muted)
-            </div>
-            <div class="video-overlay-bar">
-              <span id="local-video-label" class="video-label">You</span>
-              <span id="local-state-badges" class="video-state-badges"></span>
-            </div>
-          </div>
-
-          <div id="remote-video-tile" class="video-tile">
-            <video
-              id="remote-video"
-              class="call-video call-video-remote"
-              autoplay
-              playsinline
-            ></video>
-            <div id="remote-video-placeholder" class="video-placeholder">
-              Remote
-            </div>
-            <div class="video-overlay-bar">
-              <span id="remote-video-label" class="video-label">Remote</span>
-              <span id="remote-state-badges" class="video-state-badges"></span>
-            </div>
-          </div>
-        </div>
-
-        <div class="call-controls">
-          <button
-            id="call-toggle-btn"
-            class="btn btn-primary btn-sm call-toggle-btn"
-            type="button"
-            title="Start a P2P voice &amp; video call"
-          >
-            Start Call
-          </button>
-          <button
-            id="mute-mic-btn"
-            class="btn btn-secondary btn-sm"
-            type="button"
-            aria-pressed="false"
-            disabled
-          >
-            Mute Mic
-          </button>
-          <button
-            id="toggle-cam-btn"
-            class="btn btn-secondary btn-sm"
-            type="button"
-            aria-pressed="false"
-            disabled
-          >
-            Camera Off
-          </button>
         </div>
       </section>
 
@@ -346,6 +187,31 @@
           </button>
         </form>
       </section>
+
+      <details id="settings-panel" class="settings-panel">
+        <summary>Settings</summary>
+        <div class="settings-body">
+          <label for="sarvam-api-key-input">Sarvam API Key</label>
+          <div class="api-key-row">
+            <input
+              id="sarvam-api-key-input"
+              class="text-input"
+              type="password"
+              placeholder="Paste your Sarvam API key"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="save-api-key-btn" class="btn btn-secondary btn-xs" type="button">
+              Save
+            </button>
+          </div>
+          <p class="settings-hint">
+            Stored locally in chrome.storage.local — never synced or shared. Get a key at
+            dashboard.sarvam.ai. Used for the saaras:v4 speech stream and sarvam-105b
+            subtitle translation.
+          </p>
+        </div>
+      </details>
     </div>
 
     <script src="peerjs.min.js"></script>

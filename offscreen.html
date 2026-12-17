@@ -1,12 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WatchTogether Offscreen</title>
-</head>
-<body>
-  <!-- Offscreen document for tab audio capture via AudioContext.destination -->
-  <script src="offscreen.js"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <title>WatchTogether Live — Audio Capture</title>
+  </head>
+  <body>
+    <!--
+      MV3 Offscreen Document: captures tab audio via the tabCapture streamId,
+      routes it to AudioContext.destination (so the movie stays audible), and
+      streams 16kHz mono linear16 PCM chunks to the Sarvam realtime WebSocket.
+    -->
+    <script src="offscreen.js"></script>
+  </body>
 </html>
