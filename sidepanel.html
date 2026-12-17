@@ -123,6 +123,42 @@
         </div>
       </section>
 
+      <section class="translate-card" aria-label="Live translate captions">
+        <div class="translate-header">
+          <h2 class="translate-title">Live Translate</h2>
+          <label class="switch" for="live-translate-toggle">
+            <input id="live-translate-toggle" type="checkbox" />
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="sr-only">Toggle live translate</span>
+          </label>
+        </div>
+
+        <p id="live-translate-status" class="translate-status">
+          Off — turn on to caption this tab's audio.
+        </p>
+
+        <p id="live-caption-preview" class="translate-caption-preview hidden"></p>
+
+        <div class="translate-options">
+          <div class="option-field">
+            <label for="spoken-lang-select">Spoken language</label>
+            <select id="spoken-lang-select" class="select-input" disabled>
+              <option value="te-IN" selected>Telugu</option>
+              <option value="kn-IN">Kannada</option>
+              <option value="hi-IN">Hindi</option>
+              <option value="unknown">Auto-detect</option>
+            </select>
+          </div>
+          <div class="option-field">
+            <label for="subtitle-lang-select">Subtitles</label>
+            <select id="subtitle-lang-select" class="select-input" disabled>
+              <option value="tagalog" selected>Tagalog</option>
+              <option value="english">English</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
       <section class="chat-panel" aria-label="Live room chat">
         <div class="chat-header">
           <h2 class="chat-title">Live Chat</h2>
@@ -151,6 +187,31 @@
           </button>
         </form>
       </section>
+
+      <details id="settings-panel" class="settings-panel">
+        <summary>Settings</summary>
+        <div class="settings-body">
+          <label for="sarvam-api-key-input">Sarvam API Key</label>
+          <div class="api-key-row">
+            <input
+              id="sarvam-api-key-input"
+              class="text-input"
+              type="password"
+              placeholder="Paste your Sarvam API key"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="save-api-key-btn" class="btn btn-secondary btn-xs" type="button">
+              Save
+            </button>
+          </div>
+          <p class="settings-hint">
+            Stored locally in chrome.storage.local — never synced or shared. Get a key at
+            dashboard.sarvam.ai. Used for the saaras:v4 speech stream and sarvam-105b
+            subtitle translation.
+          </p>
+        </div>
+      </details>
     </div>
 
     <script src="peerjs.min.js"></script>
