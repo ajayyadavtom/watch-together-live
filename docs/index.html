@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WatchTogether Live — Universal Sync, P2P Calls &amp; Live AI Subtitles</title>
+    <meta
+      name="description"
+      content="Watch YouTube, Netflix, Spotify, and embedded movie players in perfect sync with friends—plus free P2P voice/video calls, live Telugu to Tagalog AI subtitles, and animated emoji reactions."
+    />
+    <link rel="stylesheet" href="landing.css" />
+  </head>
+  <body>
+    <div class="ambient-bg" aria-hidden="true">
+      <div class="ambient-orb ambient-orb-1"></div>
+      <div class="ambient-orb ambient-orb-2"></div>
+      <div class="ambient-orb ambient-orb-3"></div>
+    </div>
+
+    <header class="site-header">
+      <div class="container nav-inner">
+        <a class="brand-link" href="./">
+          <span class="brand-mark" aria-hidden="true">WT</span>
+          <span class="brand-name">WatchTogether Live</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href="#features">Features</a>
+          <a href="#how-it-works">How It Works</a>
+          <a href="privacy.html">Privacy</a>
+          <a
+            class="nav-cta-pill"
+            href="https://github.com/ajayyadavtom/watch-together-live"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Section -->
+      <section class="hero-section">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="hero-eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              <span>100% Free &amp; Peer-to-Peer · No Sign-Up Needed</span>
+            </div>
+
+            <h1 class="hero-title">
+              <span class="gradient-text">Watch anything together.</span><br />
+              In perfect sync.
+            </h1>
+
+            <p class="hero-tagline">
+              Turn YouTube, Netflix, Spotify, and embedded movie sites into a private watch party—with
+              built-in P2P voice &amp; video calls, live AI subtitles, and floating emoji reactions inside
+              a collapsible side drawer.
+            </p>
+
+            <div class="hero-actions">
+              <a
+                id="edge-cta-btn"
+                class="browser-btn browser-btn-primary"
+                href="#EDGE_STORE_URL"
+              >
+                <svg class="browser-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.8" />
+                  <path
+                    d="M20.5 14.5C19.2 17.7 16 20 12.2 20c-4.7 0-8.4-3.7-8.4-8.3 0-3.8 2.6-7 6.2-8-1.6 1.5-2.3 3.7-1.7 5.9.7 2.4 3 4 5.5 4h5.7c.4 0 .8.4 1 .9Z"
+                    fill="currentColor"
+                    fill-opacity="0.22"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>Add to Edge — It's Free</span>
+                <span class="browser-badge">Detected</span>
+              </a>
+
+              <button
+                id="chrome-cta-btn"
+                class="browser-btn browser-btn-secondary"
+                type="button"
+              >
+                <svg class="browser-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="1.8" />
+                  <circle cx="12" cy="12" r="3.8" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.8" />
+                  <path d="M12 8.2h8.7M8.7 13.9L4.3 6.3M15.3 13.9l-4.4 7.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+                <span>Add to Chrome</span>
+                <span class="browser-badge">Detected</span>
+              </button>
+            </div>
+
+            <div class="hero-subnote">
+              <span id="detected-browser-pill" class="detected-pill">Detecting your browser…</span>
+              <span>
+                Want the zip directly?
+                <a href="https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip">
+                  Download Extension ZIP
+                </a>
+              </span>
+            </div>
+          </div>
+
+          <!-- Live Interactive Mockup Preview -->
+          <div class="mockup-stage">
+            <div class="mockup-browser" aria-label="Interactive WatchTogether Live preview">
+              <div class="mockup-topbar">
+                <div class="window-dots" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="mockup-url-bar">netflix.com/watch/8149201 · Synced</div>
+                <div class="mockup-controls-mini">
+                  <button id="demo-emoji-btn" class="mini-demo-btn" type="button">Send 🔥</button>
+                  <button id="demo-toggle-btn" class="mini-demo-btn" type="button">Alt + W</button>
+                </div>
+              </div>
+
+              <div id="mockup-body" class="mockup-body">
+                <div class="mockup-video-pane">
+                  <div class="mockup-video-top">
+                    <span class="sync-pill">
+                      <span class="sync-pill-dot" aria-hidden="true"></span>
+                      Synced · 1.25x
+                    </span>
+                    <div class="site-chips">
+                      <span class="site-chip">YouTube</span>
+                      <span class="site-chip">Netflix</span>
+                      <span class="site-chip">Spotify</span>
+                    </div>
+                  </div>
+
+                  <div class="mockup-center-visual">
+                    <div class="play-orb" aria-hidden="true">▶</div>
+                    <div class="mockup-movie-title">Movie Night · Room wt-7k9m2p</div>
+                    <div class="mockup-movie-meta">Play, pause, seek &amp; speed stay aligned across all sites</div>
+                  </div>
+
+                  <div>
+                    <div class="mockup-caption-box">
+                      <span class="caption-lang-tag">TE → TL</span>
+                      <span>“Narinig mo ba ang sinabi niya?”</span>
+                    </div>
+                    <div class="mockup-scrubber">
+                      <div class="scrubber-track">
+                        <div class="scrubber-fill"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="mockup-emoji-layer" class="mockup-emoji-layer" aria-hidden="true"></div>
+                </div>
+
+                <!-- Collapsible Drawer Mockup -->
+                <aside class="mockup-drawer" aria-label="WatchTogether Live drawer preview">
+                  <div class="drawer-head">
+                    <div class="drawer-head-left">
+                      <span class="drawer-wt-icon">WT</span>
+                      <span>WatchTogether</span>
+                    </div>
+                    <span class="drawer-live-chip">Live · 2</span>
+                  </div>
+
+                  <div class="drawer-call-strip">
+                    <div class="call-tile">Me</div>
+                    <div class="call-tile">Partner</div>
+                  </div>
+
+                  <div class="drawer-room-bar">
+                    <span>Room <code>wt-7k9m2p</code></span>
+                    <span>Host</span>
+                  </div>
+
+                  <div class="drawer-chat-list">
+                    <div class="chat-msg"><strong>Partner:</strong> Wait for that plot twist 😭</div>
+                    <div class="chat-msg is-self"><strong>You:</strong> Switched speed to 1.25x!</div>
+                    <div class="chat-msg"><strong>Partner:</strong> Subtitles are super clear 🔥</div>
+                  </div>
+
+                  <div class="drawer-emojis-row" aria-hidden="true">
+                    <span>❤️</span><span>😂</span><span>🔥</span><span>😱</span><span>🍿</span>
+                  </div>
+                </aside>
+
+                <button
+                  id="mockup-ghost-tab"
+                  class="mockup-ghost-tab"
+                  type="button"
+                  title="Expand WatchTogether drawer"
+                  aria-label="Expand WatchTogether drawer preview"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span id="demo-unread-badge" class="ghost-badge">2</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Supported Sites Strip -->
+      <section class="platforms-strip" aria-label="Supported platforms">
+        <div class="container">
+          <div class="platforms-inner">
+            <span class="platforms-label">Works everywhere</span>
+            <span class="platform-pill">YouTube &amp; Shorts</span>
+            <span class="platform-pill">Netflix</span>
+            <span class="platform-pill">Spotify Web</span>
+            <span class="platform-pill">YouTube Music</span>
+            <span class="platform-pill">Embedded Iframe Players</span>
+            <span class="platform-pill">Any HTML5 Video / Audio</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features Section -->
+      <section id="features" class="section">
+        <div class="container">
+          <div class="section-header">
+            <span class="section-kicker">Everything In One Drawer</span>
+            <h2 class="section-title">Built for movie nights, music sessions &amp; long-distance watch parties</h2>
+            <p class="section-subtitle">
+              No accounts, no central tracking servers, and zero clunky external tabs. Everything lives cleanly inside your active tab.
+            </p>
+          </div>
+
+          <div class="features-grid">
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="5 3 19 12 5 21 5 3" />
+                </svg>
+              </div>
+              <h3>Universal Video &amp; Music Sync</h3>
+              <p>
+                Detects <code>&lt;video&gt;</code>, <code>&lt;audio&gt;</code>, open Shadow DOMs, embedded child iframes, Netflix's player API, and Spotify Web—syncing play, pause, seek, and playback speed with 0.6s drift protection and cross-site auto-reconnect.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="23 7 16 12 23 17 23 7" />
+                  <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                </svg>
+              </div>
+              <h3>Free P2P Voice &amp; Video Call</h3>
+              <p>
+                See and hear your partner right above the chat via direct WebRTC PeerJS calls. Mute mic, toggle camera, or add optional free Metered TURN credentials for restrictive firewalls.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 8l6 6" />
+                  <path d="M4 14l6-6 2-3" />
+                  <path d="M2 5h12" />
+                  <path d="M7 2h1" />
+                  <path d="M22 22l-5-10-5 10" />
+                  <path d="M14 18h6" />
+                </svg>
+              </div>
+              <h3>Live AI Subtitles (Telugu → Tagalog)</h3>
+              <p>
+                Capture active tab audio and stream live translated subtitles right onto the video player (Telugu, Kannada, Hindi, or Auto-Detect → Tagalog or English) using your own Sarvam AI key.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+                  <line x1="9" y1="9" x2="9.01" y2="9" />
+                  <line x1="15" y1="9" x2="15.01" y2="9" />
+                </svg>
+              </div>
+              <h3>Animated Emoji Reactions</h3>
+              <p>
+                Tap ❤️, 😂, 😭, 🔥, 😱, 🥰, 👏, or 🍿 to launch bursts of floating reactions directly across everyone's video player—even while the side drawer is collapsed.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                  <line x1="15" y1="3" x2="15" y2="21" />
+                </svg>
+              </div>
+              <h3>Invisible Fullscreen Side Tab</h3>
+              <p>
+                Slide the drawer away sideways with <code>Alt + W</code> so the movie takes center stage. A subtle vertically draggable ghost edge tab with a live unread badge stays ready even in fullscreen mode.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- How It Works -->
+      <section id="how-it-works" class="section">
+        <div class="container">
+          <div class="section-header">
+            <span class="section-kicker">Start In 30 Seconds</span>
+            <h2 class="section-title">How a watch party works</h2>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-card">
+              <span class="step-num">1</span>
+              <h3>Install WatchTogether Live</h3>
+              <p>Add the extension in Microsoft Edge or Google Chrome—no account registration or login wall.</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">2</span>
+              <h3>Create or Join a Room</h3>
+              <p>Open any video or music site, press <code>Alt + W</code>, click <strong>Create Room</strong>, and send the Room ID to your friend.</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">3</span>
+              <h3>Press Play Together</h3>
+              <p>Playback, speed, reactions, calls, and subtitles sync in real time—even when switching to a brand-new site mid-party.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <strong>WatchTogether Live</strong> · Open-source PeerJS watch party extension
+        </div>
+        <div class="footer-links">
+          <a
+            href="https://github.com/ajayyadavtom/watch-together-live"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub Repo
+          </a>
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip">
+            Download ZIP
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Chrome Store / Quick Manual Install Modal -->
+    <div
+      id="chrome-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="chrome-modal-title"
+    >
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="chrome-modal-title">Install WatchTogether Live on Chrome</h2>
+          <button id="chrome-modal-close" class="modal-close-btn" type="button" aria-label="Close modal">
+            &times;
+          </button>
+        </div>
+
+        <p class="modal-lead">
+          Until our Chrome Web Store review is published, you can install the official extension bundle in under 30 seconds:
+        </p>
+
+        <div class="modal-store-box">
+          <span>Chrome Web Store Listing</span>
+          <a class="mini-demo-btn" href="#CHROME_STORE_URL">Open Chrome Web Store (#CHROME_STORE_URL)</a>
+        </div>
+
+        <ol class="modal-steps">
+          <li>
+            Download <a href="https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip" style="color:#a5b4fc;text-decoration:underline;"><strong>watch-together-live-extension.zip</strong></a> and <strong>unzip</strong> it into a folder.
+          </li>
+          <li>Open <code>chrome://extensions</code> in a new Chrome tab.</li>
+          <li>Enable <strong>Developer mode</strong> (top-right toggle).</li>
+          <li>Click <strong>Load unpacked</strong> and select the unzipped folder containing <code>manifest.json</code>.</li>
+        </ol>
+
+        <div class="modal-actions">
+          <button id="chrome-modal-done" class="browser-btn browser-btn-secondary" type="button">
+            Close
+          </button>
+          <a
+            class="browser-btn browser-btn-primary"
+            href="https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip"
+          >
+            Download Extension ZIP
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (() => {
+        const edgeBtn = document.getElementById('edge-cta-btn');
+        const chromeBtn = document.getElementById('chrome-cta-btn');
+        const detectedPill = document.getElementById('detected-browser-pill');
+        const chromeModal = document.getElementById('chrome-modal');
+        const chromeModalClose = document.getElementById('chrome-modal-close');
+        const chromeModalDone = document.getElementById('chrome-modal-done');
+
+        // Auto-detect visitor browser via navigator.userAgent
+        const ua = navigator.userAgent || '';
+        const isEdge = /\bEdgA?\//i.test(ua) || /\bEdgiOS\//i.test(ua);
+        const isChrome = /\bChrome\//i.test(ua) && !isEdge && !/\bOPR\//i.test(ua);
+
+        edgeBtn.classList.remove('is-detected');
+        chromeBtn.classList.remove('is-detected');
+
+        if (isEdge) {
+          edgeBtn.classList.add('is-detected');
+          detectedPill.textContent = 'Detected Microsoft Edge — recommended button highlighted';
+        } else if (isChrome) {
+          chromeBtn.classList.add('is-detected');
+          detectedPill.textContent = 'Detected Google Chrome — recommended button highlighted';
+        } else {
+          edgeBtn.classList.add('is-detected');
+          detectedPill.textContent = 'Works on Microsoft Edge, Google Chrome & Brave';
+        }
+
+        // Chrome modal open/close controls
+        function openChromeModal() {
+          chromeModal.classList.remove('hidden');
+        }
+        function closeChromeModal() {
+          chromeModal.classList.add('hidden');
+        }
+
+        chromeBtn.addEventListener('click', openChromeModal);
+        chromeModalClose.addEventListener('click', closeChromeModal);
+        chromeModalDone.addEventListener('click', closeChromeModal);
+        chromeModal.addEventListener('click', (event) => {
+          if (event.target === chromeModal) {
+            closeChromeModal();
+          }
+        });
+        document.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape' && !chromeModal.classList.contains('hidden')) {
+            closeChromeModal();
+          }
+        });
+
+        // Interactive Hero Mockup Demo (Drawer toggle + Animated emoji pop-ups)
+        const mockupBody = document.getElementById('mockup-body');
+        const demoToggleBtn = document.getElementById('demo-toggle-btn');
+        const mockupGhostTab = document.getElementById('mockup-ghost-tab');
+        const demoEmojiBtn = document.getElementById('demo-emoji-btn');
+        const emojiLayer = document.getElementById('mockup-emoji-layer');
+        const demoUnreadBadge = document.getElementById('demo-unread-badge');
+
+        function toggleMockupDrawer() {
+          const collapsed = mockupBody.classList.toggle('is-drawer-collapsed');
+          if (!collapsed && demoUnreadBadge) {
+            demoUnreadBadge.textContent = '0';
+            demoUnreadBadge.style.display = 'none';
+          } else if (collapsed && demoUnreadBadge) {
+            demoUnreadBadge.textContent = '2';
+            demoUnreadBadge.style.display = 'block';
+          }
+        }
+
+        function spawnDemoEmojis(symbol = '🔥') {
+          const emojis = symbol === '🔥' ? ['🔥', '❤️', '😂', '🍿'] : [symbol];
+          for (let i = 0; i < 5; i += 1) {
+            const el = document.createElement('span');
+            el.className = 'demo-emoji';
+            el.textContent = emojis[i % emojis.length];
+            el.style.left = `${18 + Math.random() * 62}%`;
+            el.style.animationDelay = `${i * 110}ms`;
+            el.addEventListener('animationend', () => el.remove(), { once: true });
+            emojiLayer.appendChild(el);
+          }
+        }
+
+        demoToggleBtn.addEventListener('click', toggleMockupDrawer);
+        mockupGhostTab.addEventListener('click', toggleMockupDrawer);
+        demoEmojiBtn.addEventListener('click', () => spawnDemoEmojis('🔥'));
+      })();
+    </script>
+  </body>
+</html>

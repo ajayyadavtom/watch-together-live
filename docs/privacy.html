@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — WatchTogether Live</title>
+    <meta
+      name="description"
+      content="Privacy Policy for WatchTogether Live Chrome &amp; Edge Extension."
+    />
+    <link rel="stylesheet" href="landing.css" />
+  </head>
+  <body>
+    <div class="ambient-bg" aria-hidden="true">
+      <div class="ambient-orb ambient-orb-1"></div>
+      <div class="ambient-orb ambient-orb-2"></div>
+    </div>
+
+    <header class="site-header">
+      <div class="container nav-inner">
+        <a class="brand-link" href="index.html">
+          <span class="brand-mark" aria-hidden="true">WT</span>
+          <span class="brand-name">WatchTogether Live</span>
+        </a>
+        <nav class="nav-links" aria-label="Privacy page navigation">
+          <a href="index.html">Home</a>
+          <a
+            class="nav-cta-pill"
+            href="https://github.com/ajayyadavtom/watch-together-live"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container policy-shell">
+      <article class="policy-card">
+        <h1>Privacy Policy</h1>
+        <p class="policy-meta">Effective Date: December 18, 2026 · Extension Version 0.2.1</p>
+
+        <p class="policy-highlight">
+          <strong>Summary:</strong> WatchTogether Live is peer-to-peer (WebRTC/PeerJS), stores your settings and optional API keys strictly locally in <code>chrome.storage.local</code>, and does <strong>not</strong> collect, log, track, or sell your browsing history or personal data.
+        </p>
+
+        <h2>1. Peer-to-Peer Architecture (WebRTC &amp; PeerJS)</h2>
+        <p>
+          WatchTogether Live connects participants directly using PeerJS and WebRTC DataChannels/MediaStreams. Playback sync events (play, pause, seek, playback rate), room chat messages, emoji reactions, live caption text, and optional voice/video calls are transmitted directly between peers in your active room.
+        </p>
+        <ul>
+          <li>We do not operate a backend database to archive chat history, call media, or watch history.</li>
+          <li>PeerJS uses its public signaling server solely to exchange initial WebRTC connection handshakes (Room IDs / SDP offers) and Google STUN (<code>stun:stun.l.google.com:19302</code>) for NAT traversal.</li>
+        </ul>
+
+        <h2>2. Local-Only Storage of Settings &amp; Optional API Keys</h2>
+        <p>
+          All user preferences and optional service credentials are saved exclusively on your own browser using Chrome's <code>chrome.storage.local</code> API:
+        </p>
+        <ul>
+          <li><strong>Display Name &amp; Preferences:</strong> Your chosen display name, auto-sync preference, and floating side-tab position.</li>
+          <li><strong>Optional Sarvam AI API Key:</strong> Only stored locally if you choose to enter one for Live Translation. It is never hardcoded, shared with peers, or sent anywhere other than directly to Sarvam AI when you toggle Live Translate on.</li>
+          <li><strong>Optional Metered TURN Credentials:</strong> Only stored locally if you configure custom TURN relay URLs/credentials for restrictive networks.</li>
+        </ul>
+        <p>
+          Temporary active watch-party state (<code>roomId</code>, <code>role</code>, and <code>drawerOpen</code>) is held only in browser session memory (<code>chrome.storage.session</code>) so your room can reconnect across page reloads or website switches, and is cleared when you leave the room or close the browser tab/session.
+        </p>
+
+        <h2>3. Zero Data Collection, Logging, or Sale</h2>
+        <ul>
+          <li>WatchTogether Live does <strong>not</strong> collect, log, transmit to analytics servers, or sell browsing history, visited URLs, watch history, or personal information.</li>
+          <li>No third-party advertising SDKs, analytics trackers, or telemetry scripts are included in the extension.</li>
+          <li>Media element detection runs locally inside your browser tab to synchronize playback and only shares a page link with your active room when you explicitly click <strong>Share This Video</strong> or enable <strong>Auto-Sync Video</strong>.</li>
+        </ul>
+
+        <h2>4. Extension Permissions Explained</h2>
+        <ul>
+          <li><strong><code>activeTab</code> &amp; <code>tabs</code>:</strong> Used to detect SPA/tab URL changes during an active watch party and merge the top-level page title/URL for embedded iframe players.</li>
+          <li><strong><code>scripting</code> &amp; Host Content Scripts (<code>&lt;all_urls&gt;</code>):</strong> Used to inject the collapsible WatchTogether drawer in the top frame and detect HTML5 <code>&lt;video&gt;</code>/<code>&lt;audio&gt;</code> players (including embedded iframes, Netflix, and Spotify).</li>
+          <li><strong><code>tabCapture</code> &amp; <code>offscreen</code>:</strong> Activated <em>only</em> when you manually turn on <strong>Live Translate</strong> to capture active tab audio locally and stream it to your configured Sarvam AI WebSocket session.</li>
+          <li><strong><code>storage</code>:</strong> Stores local settings/API keys (<code>chrome.storage.local</code>) and temporary active room reconnect state (<code>chrome.storage.session</code>).</li>
+          <li><strong>Microphone &amp; Camera (Optional):</strong> Requested only when you click <strong>Perm</strong> or start a P2P voice/video call.</li>
+        </ul>
+
+        <h2>5. Contact &amp; Source Code</h2>
+        <p>
+          WatchTogether Live is open-source and verifiable on GitHub. If you have questions or privacy concerns, please open an issue on the repository:
+          <a
+            href="https://github.com/ajayyadavtom/watch-together-live"
+            target="_blank"
+            rel="noopener noreferrer"
+            style="color:#a5b4fc;text-decoration:underline;"
+          >
+            https://github.com/ajayyadavtom/watch-together-live
+          </a>.
+        </p>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div><strong>WatchTogether Live</strong></div>
+        <div class="footer-links">
+          <a href="index.html">Back to Home</a>
+          <a
+            href="https://github.com/ajayyadavtom/watch-together-live"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub Repo
+          </a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
