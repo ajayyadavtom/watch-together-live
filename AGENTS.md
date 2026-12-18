@@ -14,7 +14,7 @@ All project files live at the root of the extension directory:
 - `manifest.json` — MV3 extension manifest declaring permissions, universal `all_frames` injection, Netflix `MAIN` world bridge, service worker, and `<all_urls>` `web_accessible_resources`.
 - `background.js` — MV3 service worker configuring action-click drawer toggling (and on-demand injection fallback), `chrome.storage.session` access levels, `chrome.tabs.onUpdated` SPA URL tracking, child-iframe `VIDEO_EVENT` relay, multi-frame media state/command orchestration, and offscreen live-translation lifecycle.
 - `content.js` — Content script injected across `<all_urls>` (`all_frames: true`, `match_origin_as_fallback: true`):
-  - **Top frame only (`window === window.top`)**: Mounts `#wt-drawer-host` containing the collapsible right-side drawer (`#wt-drawer-container`, `#wt-drawer-iframe`) and vertically draggable ghost edge tab & unread badge (`#wt-ghost-tab`, `#wt-unread-badge`), auto-mounts the ghost tab on media pages, handles `Alt + W` shortcut, re-parents `#wt-drawer-host`, `#wt-emoji-layer`, and `#wt-live-captions` on `fullscreenchange`, tracks SPA URL changes (`popstate`, `hashchange`, `yt-navigate-finish`, `window.navigation`), and restores drawer/room state from `chrome.storage.session`.
+  - **Top frame only (`window === window.top`)**: Mounts `#wt-drawer-host` containing the collapsible right-side drawer (`#wt-drawer-container`, `#wt-drawer-iframe`) and Teleparty-style vertical icon rail & unread badge (`#wt-mini-dock`, `#wt-unread-badge`) with vertical drag on the WT monogram, auto-fades to `0.14` when closed (or `0.92` on unread) and docks cleanly alongside the open drawer, handles `Alt + W` shortcut, re-parents `#wt-drawer-host`, `#wt-emoji-layer`, and `#wt-live-captions` on `fullscreenchange`, tracks SPA URL changes (`popstate`, `hashchange`, `yt-navigate-finish`, `window.navigation`), and restores drawer/room state from `chrome.storage.session`.
   - **All frames (top + child iframes)**: Runs a universal media detector using a `MutationObserver` on `document.documentElement` (plus open Shadow DOMs) for `<video>` and `<audio>` elements, relays `play`/`pause`/`seeked`/`ratechange` with a `>= 350ms` `isRemoteAction` lock and `0.6s` drift tolerance, bridges `https://www.netflix.com/*` commands to `netflix-bridge.js`, and provides the `open.spotify.com` `[data-testid="control-button-playpause"]` fallback.
 - `netflix-bridge.js` — Main-world (`"world": "MAIN"`) script injected on `https://www.netflix.com/*` that handles `window.postMessage` sync requests via `window.netflix.appContext.state.playerApp.getAPI().videoPlayer` (`getVideoPlayerBySessionId` → `play()`, `pause()`, `seek(timeSec * 1000)`, `setPlaybackRate(rate)`) without ever mutating `<video>.currentTime` directly.
 - `sidepanel.html` — In-page drawer UI markup (CSP-compliant, no inline scripts/handlers).
@@ -49,7 +49,7 @@ Declared in `manifest.json`:
 2. `WT_CONTENT_PING` (**`background.js` → top-frame `content.js`**)
    - Reports the content script build so the action handler can replace stale scripts before toggling the drawer.
 3. `TOGGLE_DRAWER` / `WT_TOGGLE_DRAWER` / `OPEN_DRAWER` / `WT_CLOSE_DRAWER` / `HIDE_DRAWER` (**`background.js` / `sidepanel.js` → top-frame `content.js`**)
-   - Controls collapsible right-side drawer visibility (`#wt-drawer-host`, `#wt-drawer-container`, `#wt-ghost-tab`) and persists `drawerOpen` in `chrome.storage.session`.
+   - Controls collapsible right-side drawer visibility (`#wt-drawer-host`, `#wt-drawer-container`, `#wt-mini-dock`) and persists `drawerOpen` in `chrome.storage.session`.
 4. `VIDEO_EVENT` (**`content.js` (top or child iframe) → `sidepanel.js` & `background.js`**)
    - Fired on local `<video>` / `<audio>` `play`, `pause`, `seeked`, or `ratechange` events (or Spotify fallback Play/Pause changes) whenever `isRemoteAction === false`.
    - Payload: `{ type: 'VIDEO_EVENT', eventId, action: 'play' | 'pause' | 'seek' | 'ratechange', currentTime, duration, isLive, paused, playbackRate, url, title, timestamp }`.
@@ -66,7 +66,9 @@ Declared in `manifest.json`:
    - Renders or clears `#wt-live-captions` and spawns floating reactions on `#wt-emoji-layer` in the top frame only.
 
 10. `WT_FRAME_MEDIA_DETECTED` (**child-frame `content.js` → `background.js` → top-frame `content.js`**)
-   - Mounts the ghost tab when media exists only inside an embedded player iframe.
+   - Mounts `#wt-mini-dock` when media exists only inside an embedded player iframe.
+11. `ROOM_STATE` / `WT_LEAVE_ROOM` / `FOCUS_ROOM_LOBBY` / `WT_COPY_INVITE` (**top-frame `content.js` ↔ `sidepanel.js` via `window.postMessage`**)
+   - `ROOM_STATE` (`sidepanel.js` → `content.js`) updates `#wt-mini-dock` room ID, copy-invite behavior, and Leave button active/muted state; `WT_LEAVE_ROOM` (`content.js` → `sidepanel.js`) disconnects PeerJS, stops active calls/live translation, and clears saved session state; `FOCUS_ROOM_LOBBY` expands the Create/Join Room controls when clicking Link while offline; `WT_COPY_INVITE` serves as an iframe clipboard fallback.
 
 ### Netflix Main-World Bridge (`window.postMessage` on `https://www.netflix.com/*`)
 - `NETFLIX_GET_STATE` → `NETFLIX_STATE_RESULT` (`source: 'wt-content-netflix'` / `'wt-netflix-bridge'`).
@@ -88,7 +90,7 @@ Declared in `manifest.json`:
 2. **No Hardcoded API Keys**: Never hardcode API keys, secrets, or tokens in any source file. Always prompt the user and store user-provided keys and settings (e.g., `wt_display_name`, `wt_sarvam_api_key`, `wt_turn_credentials`) in `chrome.storage.local`.
 3. **Local Libraries Only (MV3 CSP)**: Never load remote CDN scripts (`unpkg.com`, `jsdelivr.net`, `cdnjs`) in HTML or JS. Bundle third-party libraries like `peerjs.min.js` locally and reference them via relative paths.
 4. **Loop Prevention & Drift Tolerance**: Remote playback commands applied in `content.js` must engage an `isRemoteAction` lock (`350ms` minimum; `650ms` on Netflix) so programmatic `play()`, `pause()`, `currentTime`, `playbackRate`, and Spotify clicks do not re-broadcast back to peers. Ignore tiny timestamp drift `<= 0.6` seconds to avoid stuttering.
-5. **Top-Frame UI Isolation**: Never inject `#wt-drawer-host`, `#wt-drawer-container`, `#wt-ghost-tab`, `#wt-unread-badge`, `#wt-emoji-layer`, or `#wt-live-captions` inside child iframes (`window !== window.top`).
+5. **Top-Frame UI Isolation**: Never inject `#wt-drawer-host`, `#wt-drawer-container`, `#wt-mini-dock`, `#wt-unread-badge`, `#wt-emoji-layer`, or `#wt-live-captions` inside child iframes (`window !== window.top`).
 6. **Netflix Safety**: Never mutate `<video>.currentTime` directly on Netflix; always dispatch playback/seek/rate commands through `netflix-bridge.js` (`world: "MAIN"`).
 7. **Session Reconnect Semantics**: Store active `roomId`, `role`, and `drawerOpen` in `chrome.storage.session` (with `TRUSTED_AND_UNTRUSTED_CONTEXTS` enabled in `background.js`). Preserve session state across `beforeunload` reloads/navigations, and clear `roomId`/`role` only on explicit Leave, fatal error, `ROOM_CLOSED`, or tab removal.
 8. **MV3 Compatibility**:

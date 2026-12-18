@@ -245,6 +245,23 @@
     }
   }
 
+  function notifyHostDockRoomState() {
+    postToParentDrawer({
+      type: 'ROOM_STATE',
+      inRoom: Boolean(currentRoomId && role),
+      connected: getOpenConnections().length > 0,
+      roomId: currentRoomId || null,
+      role: role || null,
+      peerCount: getOpenConnections().length,
+    });
+  }
+
+  function extractRoomIdFromInput(raw) {
+    const trimmed = String(raw || '').trim();
+    const match = trimmed.match(/Room ID:\s*([A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*)/i);
+    return match ? match[1].trim() : trimmed;
+  }
+
   function sendParentVideoRequest(message) {
     return new Promise((resolve) => {
       parentReqCounter += 1;
@@ -312,6 +329,7 @@
       setToolsExpanded(false);
     }
     updateChatComposerState();
+    notifyHostDockRoomState();
   }
 
   function updateChatComposerState() {
@@ -334,6 +352,7 @@
     updateToolsSummaryText();
     setToolsExpanded(true);
     updateChatComposerState();
+    notifyHostDockRoomState();
   }
 
   function showActiveRoomView() {
@@ -343,6 +362,7 @@
     activeRoomIdEl.textContent = currentRoomId || '—';
     syncActivityTextEl.textContent = 'Ready to sync playback';
     updatePeerCountUI();
+    notifyHostDockRoomState();
   }
 
   function appendSystemMessage(text) {
@@ -2166,7 +2186,7 @@
 
   function joinRoom(rawRoomId, options = {}) {
     const { isAutoReconnect = false, retryAttempt = 0 } = options;
-    const targetRoomId = rawRoomId.trim();
+    const targetRoomId = extractRoomIdFromInput(rawRoomId);
     if (!targetRoomId) {
       showAlert('Enter a Room ID to join.');
       roomIdInput.focus();
@@ -2373,13 +2393,25 @@
 
   async function leaveRoom() {
     const leftRoom = currentRoomId;
+    if (isTranslating) {
+      isTranslating = false;
+      if (translateToggle) {
+        translateToggle.checked = false;
+      }
+      chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' }).catch(() => {});
+      sendToActiveTab({ type: 'CLEAR_CAPTION' }).catch(() => {});
+    }
+    if (isCallActive || mediaCalls.size > 0 || pendingIncomingCall) {
+      stopCall({ notifyPeers: true });
+    }
     if (role === 'host' && getOpenConnections().length > 0) {
       broadcastToPeers({ type: 'ROOM_CLOSED' });
     }
     await clearRoomSession();
     cleanupPeer();
     showLobbyView();
-    setStatusBadge('disconnected', 'Disconnected');
+    setStatusBadge('disconnected', 'Offline');
+    notifyHostDockRoomState();
     if (leftRoom) {
       appendSystemMessage(`Left room ${leftRoom}.`);
     }
@@ -2844,6 +2876,24 @@
     }
     if (data.type === 'DRAWER_STATE') {
       isDrawerCollapsed = Boolean(data.collapsed);
+      notifyHostDockRoomState();
+      return;
+    }
+    if (data.type === 'WT_LEAVE_ROOM') {
+      leaveRoom();
+      return;
+    }
+    if (data.type === 'FOCUS_ROOM_LOBBY') {
+      setToolsExpanded(true);
+      if (!currentRoomId && roomIdInput) {
+        roomIdInput.focus();
+      }
+      return;
+    }
+    if (data.type === 'WT_COPY_INVITE' && typeof data.text === 'string') {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(data.text).catch(() => {});
+      }
       return;
     }
     if (data.type === 'VIDEO_RESPONSE' && data.requestId) {

@@ -49,7 +49,12 @@
   const DRAWER_HOST_ID = 'wt-drawer-host';
   const DRAWER_CONTAINER_ID = 'wt-drawer-container';
   const DRAWER_IFRAME_ID = 'wt-drawer-iframe';
-  const GHOST_TAB_ID = 'wt-ghost-tab';
+  const MINI_DOCK_ID = 'wt-mini-dock';
+  const DOCK_LOGO_BTN_ID = 'wt-dock-logo-btn';
+  const DOCK_LINK_BTN_ID = 'wt-dock-link-btn';
+  const DOCK_CHAT_BTN_ID = 'wt-dock-chat-btn';
+  const DOCK_LEAVE_BTN_ID = 'wt-dock-leave-btn';
+  const DOCK_TOOLTIP_ID = 'wt-dock-tooltip';
   const UNREAD_BADGE_ID = 'wt-unread-badge';
   const GHOST_TOP_STORAGE_KEY = 'wt_ghost_top_ratio';
   const NETFLIX_CONTENT_SOURCE = 'wt-content-netflix';
@@ -70,14 +75,23 @@
   let drawerHost = null;
   let drawerContainer = null;
   let drawerIframe = null;
-  let ghostTab = null;
+  let miniDock = null;
+  let dockLogoBtn = null;
+  let dockLinkBtn = null;
+  let dockChatBtn = null;
+  let dockLeaveBtn = null;
+  let dockTooltipEl = null;
   let unreadBadgeEl = null;
   let isDrawerCollapsed = true;
   let unreadCount = 0;
   let myTabId = null;
   let ghostTopRatio = 0.5;
-  let suppressNextGhostClick = false;
+  let suppressNextLogoClick = false;
+  let dockTooltipTimer = null;
   let hasActiveSessionRoom = false;
+  let dockRoomId = null;
+  let isDockInRoom = false;
+  let isDockConnected = false;
   let hasSignaledEmbeddedMedia = false;
 
   let lastObservedHref = window.location.href;
@@ -1051,8 +1065,7 @@
         position: absolute;
         top: 0;
         right: 0;
-        width: 340px;
-        max-width: 100vw;
+        width: min(340px, calc(100vw - 52px));
         height: 100%;
         z-index: 2;
         transform: translateX(0);
@@ -1065,7 +1078,7 @@
       }
 
       #${DRAWER_CONTAINER_ID}.wt-drawer-collapsed {
-        transform: translateX(calc(100% + 40px));
+        transform: translateX(100%);
         pointer-events: none;
         box-shadow: none;
       }
@@ -1079,109 +1092,226 @@
         color-scheme: dark;
       }
 
-      #${GHOST_TAB_ID} {
+      @keyframes wtBadgePulse {
+        0%,
+        100% {
+          transform: scale(1);
+          box-shadow: 0 2px 8px rgba(255, 69, 58, 0.65);
+        }
+        50% {
+          transform: scale(1.1);
+          box-shadow: 0 0 12px rgba(255, 69, 58, 0.95);
+        }
+      }
+
+      #${MINI_DOCK_ID} {
         all: initial;
         position: absolute;
         top: 50%;
         right: 0;
-        transform: translateY(-50%);
+        transform: translate3d(0, -50%, 0);
         z-index: 3;
-        width: 14px;
-        height: 64px;
-        padding: 0;
+        padding: 0 0 0 14px;
         margin: 0;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        border-radius: 10px 0 0 10px;
-        background: rgba(15, 20, 31, 0.78);
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
-        border: 1px solid rgba(167, 139, 250, 0.28);
-        border-right: none;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-        color: #f8fafc;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        cursor: grab;
+        display: block;
+        background: transparent;
+        border: none;
         pointer-events: auto;
         user-select: none;
         touch-action: none;
+        overflow: visible;
         opacity: 0.14;
-        transition: width 0.2s ease, opacity 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        transition: opacity 0.2s ease, transform 0.25s ease;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
         box-sizing: border-box;
       }
 
-      /* Invisible 16px left hover zone (avoids stretching the 14px visible pill) */
-      #${GHOST_TAB_ID}::before {
-        content: "";
-        position: absolute;
-        top: -4px;
-        bottom: -4px;
-        right: 100%;
-        width: 16px;
-        background: transparent;
-        pointer-events: auto;
+      #${MINI_DOCK_ID}.wt-dock-has-unread {
+        opacity: 0.92;
       }
 
-      #${GHOST_TAB_ID}:hover,
-      #${GHOST_TAB_ID}:focus-visible,
-      #${GHOST_TAB_ID}.wt-ghost-dragging {
+      #${MINI_DOCK_ID}:hover,
+      #${MINI_DOCK_ID}:focus-within,
+      #${MINI_DOCK_ID}.wt-dock-dragging,
+      #${MINI_DOCK_ID}.wt-dock-open {
+        opacity: 1;
+      }
+
+      #${MINI_DOCK_ID}.wt-dock-open {
+        transform: translate3d(calc(-1 * min(340px, calc(100vw - 52px))), -50%, 0);
+      }
+
+      #${MINI_DOCK_ID}.wt-dock-dragging {
+        transition: opacity 0.15s ease;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-surface {
+        width: 52px;
+        padding: 16px 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        border-radius: 12px 0 0 12px;
+        background: rgba(11, 11, 13, 0.92);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-right: none;
+        box-shadow: -4px 0 22px rgba(0, 0, 0, 0.55);
+        box-sizing: border-box;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-divider {
         width: 28px;
-        opacity: 0.95;
-        background: rgba(24, 29, 49, 0.92);
-        border-color: rgba(167, 139, 250, 0.72);
-        box-shadow: -4px 0 18px rgba(139, 92, 246, 0.45), 0 4px 14px rgba(0, 0, 0, 0.45);
+        height: 1px;
+        margin: 14px 0;
+        background: rgba(255, 255, 255, 0.14);
+        flex-shrink: 0;
       }
 
-      #${GHOST_TAB_ID}.wt-ghost-dragging {
+      #${MINI_DOCK_ID} .wt-dock-actions {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 20px;
+        width: 100%;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-btn {
+        all: unset;
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 34px;
+        height: 30px;
+        border-radius: 8px;
+        color: #8e8e93;
+        cursor: pointer;
+        transition: color 0.16s ease, background 0.16s ease, opacity 0.16s ease, transform 0.12s ease;
+        box-sizing: border-box;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-btn:active {
+        transform: scale(0.94);
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-logo-btn {
+        width: 38px;
+        height: 26px;
+        cursor: grab;
+      }
+
+      #${MINI_DOCK_ID}.wt-dock-dragging .wt-dock-logo-btn {
         cursor: grabbing;
-        transition: width 0.15s ease, opacity 0.15s ease;
       }
 
-      #${GHOST_TAB_ID}.wt-ghost-has-unread {
-        opacity: 0.9;
-        border-color: rgba(167, 139, 250, 0.54);
-        box-shadow: -2px 0 14px rgba(139, 92, 246, 0.35);
+      #${MINI_DOCK_ID} .wt-dock-logo-btn:hover,
+      #${MINI_DOCK_ID} .wt-dock-logo-btn:focus-visible {
+        background: rgba(255, 255, 255, 0.06);
       }
 
-      #${GHOST_TAB_ID}.wt-ghost-has-unread:hover {
-        opacity: 0.95;
+      #${MINI_DOCK_ID} .wt-dock-icon-btn:hover,
+      #${MINI_DOCK_ID} .wt-dock-icon-btn:focus-visible {
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.08);
       }
 
-      #${GHOST_TAB_ID}.wt-edge-hidden {
+      #${MINI_DOCK_ID} .wt-dock-btn:focus-visible {
+        outline: 2px solid rgba(155, 92, 255, 0.75);
+        outline-offset: 2px;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-offline {
+        color: #8e8e93;
+        opacity: 0.34;
+        cursor: default;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-offline:active {
+        transform: none;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-waiting {
+        color: #ff453a;
+        opacity: 0.72;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-active {
+        color: #ff453a;
+        opacity: 1;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-waiting:hover,
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-active:hover,
+      #${MINI_DOCK_ID} .wt-dock-leave-btn.wt-dock-leave-active:focus-visible {
+        color: #ff6961;
+        background: rgba(255, 69, 58, 0.14);
+        opacity: 1;
+      }
+
+      #${MINI_DOCK_ID} .wt-chat-svg-open,
+      #${MINI_DOCK_ID} .wt-chat-svg-closed {
         display: none;
       }
 
-      #${GHOST_TAB_ID} .wt-ghost-chevron {
+      #${MINI_DOCK_ID}.wt-dock-collapsed .wt-chat-svg-closed {
+        display: block;
+      }
+
+      #${MINI_DOCK_ID}.wt-dock-open .wt-chat-svg-open {
+        display: block;
+      }
+
+      #${DOCK_TOOLTIP_ID} {
+        position: absolute;
+        right: calc(100% + 14px);
+        top: 50%;
+        transform: translateY(-50%) translateX(4px);
+        padding: 4px 9px;
+        border-radius: 7px;
+        background: rgba(11, 11, 13, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+        color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
         font-size: 11px;
-        font-weight: 700;
-        line-height: 1;
-        color: #f1f5f9;
+        font-weight: 600;
+        line-height: 1.3;
+        white-space: nowrap;
         pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.16s ease, transform 0.16s ease;
+      }
+
+      #${DOCK_TOOLTIP_ID}.wt-dock-tooltip-visible {
+        opacity: 1;
+        transform: translateY(-50%) translateX(0);
       }
 
       #${UNREAD_BADGE_ID} {
         position: absolute;
-        top: -6px;
-        left: -8px;
+        top: -4px;
+        right: -5px;
         min-width: 17px;
         height: 17px;
         padding: 0 4px;
         border-radius: 999px;
-        background: #ef4444;
+        background: #ff453a;
         color: #ffffff;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
         font-size: 10px;
         font-weight: 700;
         line-height: 17px;
         text-align: center;
-        box-shadow: 0 2px 8px rgba(239, 68, 68, 0.7);
         box-sizing: border-box;
         pointer-events: none;
+        animation: wtBadgePulse 1.8s ease-in-out infinite;
       }
 
       #${UNREAD_BADGE_ID}.wt-badge-hidden {
         display: none;
+        animation: none;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -1295,8 +1425,8 @@
   }
 
   function updateUnreadBadgeUI() {
-    if (ghostTab) {
-      ghostTab.classList.toggle('wt-ghost-has-unread', unreadCount > 0);
+    if (miniDock) {
+      miniDock.classList.toggle('wt-dock-has-unread', isDrawerCollapsed && unreadCount > 0);
     }
     if (!unreadBadgeEl) {
       return;
@@ -1310,20 +1440,146 @@
     unreadBadgeEl.classList.remove('wt-badge-hidden');
   }
 
-  function getClampedGhostTopPx(targetPx) {
-    const viewportHeight = Math.max(160, window.innerHeight || 720);
-    const minPx = 38;
-    const maxPx = Math.max(minPx, viewportHeight - 38);
+  function updateDockRoomStateUI() {
+    if (dockLinkBtn) {
+      dockLinkBtn.title = dockRoomId
+        ? `Copy Room ID (${dockRoomId}) & video link`
+        : 'Open WatchTogether to Create or Join a Room';
+    }
+    if (!dockLeaveBtn) {
+      return;
+    }
+    dockLeaveBtn.classList.remove(
+      'wt-dock-leave-offline',
+      'wt-dock-leave-waiting',
+      'wt-dock-leave-active'
+    );
+    if (isDockConnected) {
+      dockLeaveBtn.classList.add('wt-dock-leave-active');
+      dockLeaveBtn.setAttribute('aria-disabled', 'false');
+      dockLeaveBtn.title = 'Leave room & disconnect';
+    } else if (isDockInRoom || hasActiveSessionRoom) {
+      dockLeaveBtn.classList.add('wt-dock-leave-waiting');
+      dockLeaveBtn.setAttribute('aria-disabled', 'false');
+      dockLeaveBtn.title = 'Close room';
+    } else {
+      dockLeaveBtn.classList.add('wt-dock-leave-offline');
+      dockLeaveBtn.setAttribute('aria-disabled', 'true');
+      dockLeaveBtn.title = 'Leave room (not connected)';
+    }
+  }
+
+  function showDockCopiedTooltip(label = 'Copied!') {
+    if (!dockTooltipEl) {
+      return;
+    }
+    dockTooltipEl.textContent = label;
+    dockTooltipEl.classList.add('wt-dock-tooltip-visible');
+    if (dockTooltipTimer) {
+      clearTimeout(dockTooltipTimer);
+    }
+    dockTooltipTimer = setTimeout(() => {
+      dockTooltipEl.classList.remove('wt-dock-tooltip-visible');
+      dockTooltipTimer = null;
+    }, 1600);
+  }
+
+  function legacyExecCopyText(text) {
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.cssText =
+        'position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;';
+      const host = document.body || document.documentElement;
+      if (!host) {
+        return false;
+      }
+      host.appendChild(textarea);
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+      const copied = document.execCommand('copy');
+      textarea.remove();
+      return Boolean(copied);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function handleDockLinkClick() {
+    if (!dockRoomId) {
+      setDrawerCollapsed(false, { persist: true });
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'FOCUS_ROOM_LOBBY',
+      });
+      return;
+    }
+
+    const currentUrl = /^https?:\/\//i.test(window.location.href) ? window.location.href : '';
+    const inviteText = currentUrl ? `Room ID: ${dockRoomId}\n${currentUrl}` : dockRoomId;
+
+    let copied = false;
+    if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(inviteText);
+        copied = true;
+      } catch (_err) {
+        copied = legacyExecCopyText(inviteText);
+      }
+    } else {
+      copied = legacyExecCopyText(inviteText);
+    }
+
+    if (!copied && drawerIframe && drawerIframe.contentWindow) {
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'WT_COPY_INVITE',
+        text: inviteText,
+      });
+      copied = true;
+    }
+
+    if (copied) {
+      showDockCopiedTooltip('Copied!');
+    }
+  }
+
+  function handleDockLeaveClick() {
+    if (!isDockConnected && !isDockInRoom && !hasActiveSessionRoom) {
+      return;
+    }
+    if (drawerIframe && drawerIframe.contentWindow) {
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'WT_LEAVE_ROOM',
+      });
+      return;
+    }
+    hasActiveSessionRoom = false;
+    isDockInRoom = false;
+    isDockConnected = false;
+    dockRoomId = null;
+    updateDockRoomStateUI();
+    safeSendMessage({ type: 'CLEAR_SESSION_ROOM' });
+  }
+
+  function getClampedMiniDockTopPx(targetPx) {
+    const viewportHeight = Math.max(240, window.innerHeight || 720);
+    const dockHeight = miniDock ? miniDock.offsetHeight || 226 : 226;
+    const halfDock = Math.ceil(dockHeight / 2) + 12;
+    const minPx = Math.min(halfDock, Math.floor(viewportHeight / 2));
+    const maxPx = Math.max(minPx, viewportHeight - minPx);
     return Math.round(Math.max(minPx, Math.min(maxPx, targetPx)));
   }
 
-  function applyGhostTabPosition() {
-    if (!IS_TOP_FRAME || !ghostTab) {
+  function applyMiniDockPosition() {
+    if (!IS_TOP_FRAME || !miniDock) {
       return;
     }
-    const viewportHeight = Math.max(160, window.innerHeight || 720);
-    const topPx = getClampedGhostTopPx(ghostTopRatio * viewportHeight);
-    ghostTab.style.setProperty('top', `${topPx}px`, 'important');
+    const viewportHeight = Math.max(240, window.innerHeight || 720);
+    const topPx = getClampedMiniDockTopPx(ghostTopRatio * viewportHeight);
+    miniDock.style.setProperty('top', `${topPx}px`, 'important');
   }
 
   async function loadGhostTabPosition() {
@@ -1335,7 +1591,7 @@
       const ratio = Number(stored?.[GHOST_TOP_STORAGE_KEY]);
       if (Number.isFinite(ratio) && ratio >= 0.05 && ratio <= 0.95) {
         ghostTopRatio = ratio;
-        applyGhostTabPosition();
+        applyMiniDockPosition();
       }
     } catch (_err) {
       // Ignore storage access failures on restricted pages.
@@ -1373,24 +1629,34 @@
     const nextCollapsed = Boolean(collapsed);
     const changed = isDrawerCollapsed !== nextCollapsed;
     isDrawerCollapsed = nextCollapsed;
-    if (drawerContainer && ghostTab) {
+    if (drawerContainer && miniDock) {
       if (isDrawerCollapsed) {
         drawerContainer.classList.add('wt-drawer-collapsed');
-        drawerContainer.style.setProperty('transform', 'translateX(calc(100% + 40px))', 'important');
+        drawerContainer.style.setProperty('transform', 'translateX(100%)', 'important');
         drawerContainer.style.setProperty('box-shadow', 'none', 'important');
         drawerContainer.style.setProperty('pointer-events', 'none', 'important');
-        ghostTab.classList.remove('wt-edge-hidden');
-        ghostTab.style.setProperty('display', 'inline-flex', 'important');
-        applyGhostTabPosition();
+        miniDock.classList.add('wt-dock-collapsed');
+        miniDock.classList.remove('wt-dock-open');
+        if (dockChatBtn) {
+          dockChatBtn.setAttribute('aria-expanded', 'false');
+          dockChatBtn.title = 'Show chat drawer (Alt+W)';
+        }
+        applyMiniDockPosition();
+        updateUnreadBadgeUI();
       } else {
         unreadCount = 0;
-        updateUnreadBadgeUI();
         drawerContainer.classList.remove('wt-drawer-collapsed');
         drawerContainer.style.setProperty('transform', 'translateX(0)', 'important');
         drawerContainer.style.setProperty('box-shadow', '-8px 0 28px rgba(0, 0, 0, 0.5)', 'important');
         drawerContainer.style.setProperty('pointer-events', 'auto', 'important');
-        ghostTab.classList.add('wt-edge-hidden');
-        ghostTab.style.setProperty('display', 'none', 'important');
+        miniDock.classList.remove('wt-dock-collapsed');
+        miniDock.classList.add('wt-dock-open');
+        if (dockChatBtn) {
+          dockChatBtn.setAttribute('aria-expanded', 'true');
+          dockChatBtn.title = 'Hide chat drawer (Alt+W)';
+        }
+        applyMiniDockPosition();
+        updateUnreadBadgeUI();
       }
     }
     if (persist && changed) {
@@ -1403,7 +1669,164 @@
     });
   }
 
-  function attachGhostTabInteractions(tabEl) {
+  function createSvgElement(tag, attrs = {}) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      el.setAttribute(key, String(value));
+    }
+    return el;
+  }
+
+  function buildLogoSvg() {
+    const svg = createSvgElement('svg', {
+      viewBox: '0 0 36 22',
+      width: '30',
+      height: '18',
+      'aria-hidden': 'true',
+    });
+    const defs = createSvgElement('defs');
+    const grad = createSvgElement('linearGradient', {
+      id: 'wt-mini-dock-grad',
+      x1: '0%',
+      y1: '0%',
+      x2: '100%',
+      y2: '100%',
+    });
+    grad.appendChild(createSvgElement('stop', { offset: '0%', 'stop-color': '#ff4b6e' }));
+    grad.appendChild(createSvgElement('stop', { offset: '100%', 'stop-color': '#9b5cff' }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    // Bold stylized WT monogram
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M1.5 3H5.1L7.8 13.5L10.3 5.2H12.9L15.4 13.5L18.1 3H21.7L17.3 18.5H14.0L11.6 10.2L9.2 18.5H5.9L1.5 3Z',
+        fill: 'url(#wt-mini-dock-grad)',
+      })
+    );
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M22.2 4.2H34.5V7.5H30.1V18.5H26.6V7.5H22.2V4.2Z',
+        fill: 'url(#wt-mini-dock-grad)',
+      })
+    );
+    return svg;
+  }
+
+  function buildLinkSvg() {
+    const svg = createSvgElement('svg', {
+      viewBox: '0 0 24 24',
+      width: '20',
+      height: '20',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71',
+      })
+    );
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+      })
+    );
+    return svg;
+  }
+
+  function buildChatClosedSvg() {
+    const svg = createSvgElement('svg', {
+      class: 'wt-chat-svg-closed',
+      viewBox: '0 0 24 24',
+      width: '20',
+      height: '20',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M8.5 3H18a2 2 0 0 1 2 2v9.5',
+      })
+    );
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M15 17h-1l-3 3-3-3H6a2 2 0 0 1-2-2V7.5',
+      })
+    );
+    svg.appendChild(
+      createSvgElement('line', {
+        x1: '3',
+        y1: '3',
+        x2: '21',
+        y2: '21',
+      })
+    );
+    return svg;
+  }
+
+  function buildChatOpenSvg() {
+    const svg = createSvgElement('svg', {
+      class: 'wt-chat-svg-open',
+      viewBox: '0 0 24 24',
+      width: '20',
+      height: '20',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4l-3 3-3-3H6a2 2 0 0 1-2-2V5z',
+      })
+    );
+    return svg;
+  }
+
+  function buildLeaveSvg() {
+    const svg = createSvgElement('svg', {
+      viewBox: '0 0 24 24',
+      width: '20',
+      height: '20',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4',
+      })
+    );
+    svg.appendChild(
+      createSvgElement('polyline', {
+        points: '16 17 21 12 16 7',
+      })
+    );
+    svg.appendChild(
+      createSvgElement('line', {
+        x1: '21',
+        y1: '12',
+        x2: '9',
+        y2: '12',
+      })
+    );
+    return svg;
+  }
+
+  function attachMiniDockInteractions(dockEl, logoBtn, linkBtn, chatBtn, leaveBtn) {
     let activeDrag = null;
 
     const handleMove = (clientY) => {
@@ -1415,11 +1838,11 @@
         return;
       }
       activeDrag.didDrag = true;
-      tabEl.classList.add('wt-ghost-dragging');
-      const viewportHeight = Math.max(160, window.innerHeight || 720);
-      const nextTopPx = getClampedGhostTopPx(activeDrag.startTopPx + deltaY);
+      dockEl.classList.add('wt-dock-dragging');
+      const viewportHeight = Math.max(240, window.innerHeight || 720);
+      const nextTopPx = getClampedMiniDockTopPx(activeDrag.startTopPx + deltaY);
       ghostTopRatio = Math.max(0.06, Math.min(0.94, nextTopPx / viewportHeight));
-      tabEl.style.setProperty('top', `${nextTopPx}px`, 'important');
+      dockEl.style.setProperty('top', `${nextTopPx}px`, 'important');
     };
 
     const endDrag = () => {
@@ -1428,15 +1851,15 @@
       }
       const wasDragged = activeDrag.didDrag;
       activeDrag = null;
-      tabEl.classList.remove('wt-ghost-dragging');
+      dockEl.classList.remove('wt-dock-dragging');
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
 
       if (wasDragged) {
-        suppressNextGhostClick = true;
+        suppressNextLogoClick = true;
         setTimeout(() => {
-          suppressNextGhostClick = false;
+          suppressNextLogoClick = false;
         }, 60);
         try {
           chrome.storage.local.set({ [GHOST_TOP_STORAGE_KEY]: ghostTopRatio }).catch(() => {});
@@ -1458,19 +1881,19 @@
       endDrag();
     };
 
-    tabEl.addEventListener('pointerdown', (evt) => {
+    logoBtn.addEventListener('pointerdown', (evt) => {
       if (evt.button !== undefined && evt.button !== 0) {
         return;
       }
-      const viewportHeight = Math.max(160, window.innerHeight || 720);
+      const viewportHeight = Math.max(240, window.innerHeight || 720);
       activeDrag = {
         startY: evt.clientY,
-        startTopPx: getClampedGhostTopPx(ghostTopRatio * viewportHeight),
+        startTopPx: getClampedMiniDockTopPx(ghostTopRatio * viewportHeight),
         didDrag: false,
       };
-      if (typeof tabEl.setPointerCapture === 'function' && evt.pointerId !== undefined) {
+      if (typeof logoBtn.setPointerCapture === 'function' && evt.pointerId !== undefined) {
         try {
-          tabEl.setPointerCapture(evt.pointerId);
+          logoBtn.setPointerCapture(evt.pointerId);
         } catch (_err) {
           // Ignore pointer capture errors.
         }
@@ -1480,12 +1903,24 @@
       window.addEventListener('pointercancel', onPointerCancel);
     });
 
-    tabEl.addEventListener('click', () => {
-      if (suppressNextGhostClick) {
-        suppressNextGhostClick = false;
+    logoBtn.addEventListener('click', () => {
+      if (suppressNextLogoClick) {
+        suppressNextLogoClick = false;
         return;
       }
-      setDrawerCollapsed(false, { persist: true });
+      toggleDrawer();
+    });
+
+    linkBtn.addEventListener('click', () => {
+      handleDockLinkClick();
+    });
+
+    chatBtn.addEventListener('click', () => {
+      toggleDrawer();
+    });
+
+    leaveBtn.addEventListener('click', () => {
+      handleDockLeaveClick();
     });
   }
 
@@ -1562,7 +1997,8 @@
     if (!drawerHost || !document.contains(drawerHost)) {
       removeStaleElementsById(DRAWER_HOST_ID, null);
       removeStaleElementsById(DRAWER_CONTAINER_ID, null);
-      removeStaleElementsById(GHOST_TAB_ID, null);
+      removeStaleElementsById(MINI_DOCK_ID, null);
+      removeStaleElementsById('wt-ghost-tab', null);
 
       drawerHost = document.createElement('div');
       drawerHost.id = DRAWER_HOST_ID;
@@ -1579,33 +2015,85 @@
 
       drawerContainer.appendChild(drawerIframe);
 
-      ghostTab = document.createElement('button');
-      ghostTab.id = GHOST_TAB_ID;
-      ghostTab.type = 'button';
-      ghostTab.title = 'Open WatchTogether Live (Alt+W) · Drag vertically';
-      ghostTab.setAttribute('aria-label', 'Open WatchTogether Live drawer');
+      miniDock = document.createElement('nav');
+      miniDock.id = MINI_DOCK_ID;
+      miniDock.className = 'wt-dock-collapsed';
+      miniDock.setAttribute('aria-label', 'WatchTogether Live Dock');
 
-      const chevron = document.createElement('span');
-      chevron.className = 'wt-ghost-chevron';
-      chevron.textContent = '❮';
+      const dockSurface = document.createElement('div');
+      dockSurface.className = 'wt-dock-surface';
+
+      dockLogoBtn = document.createElement('button');
+      dockLogoBtn.id = DOCK_LOGO_BTN_ID;
+      dockLogoBtn.className = 'wt-dock-btn wt-dock-logo-btn';
+      dockLogoBtn.type = 'button';
+      dockLogoBtn.title = 'Toggle WatchTogether Live (Alt+W) · Drag vertically';
+      dockLogoBtn.setAttribute('aria-label', 'Toggle WatchTogether Live drawer');
+      dockLogoBtn.appendChild(buildLogoSvg());
+
+      const divider = document.createElement('div');
+      divider.className = 'wt-dock-divider';
+      divider.setAttribute('aria-hidden', 'true');
+
+      const actionsGroup = document.createElement('div');
+      actionsGroup.className = 'wt-dock-actions';
+
+      dockLinkBtn = document.createElement('button');
+      dockLinkBtn.id = DOCK_LINK_BTN_ID;
+      dockLinkBtn.className = 'wt-dock-btn wt-dock-icon-btn';
+      dockLinkBtn.type = 'button';
+      dockLinkBtn.setAttribute('aria-label', 'Copy room invite and link');
+      dockLinkBtn.appendChild(buildLinkSvg());
+
+      dockTooltipEl = document.createElement('span');
+      dockTooltipEl.id = DOCK_TOOLTIP_ID;
+      dockTooltipEl.setAttribute('role', 'status');
+      dockTooltipEl.setAttribute('aria-live', 'polite');
+      dockTooltipEl.textContent = 'Copied!';
+      dockLinkBtn.appendChild(dockTooltipEl);
+
+      dockChatBtn = document.createElement('button');
+      dockChatBtn.id = DOCK_CHAT_BTN_ID;
+      dockChatBtn.className = 'wt-dock-btn wt-dock-icon-btn';
+      dockChatBtn.type = 'button';
+      dockChatBtn.setAttribute('aria-label', 'Show or hide chat drawer');
+      dockChatBtn.appendChild(buildChatClosedSvg());
+      dockChatBtn.appendChild(buildChatOpenSvg());
 
       unreadBadgeEl = document.createElement('span');
       unreadBadgeEl.id = UNREAD_BADGE_ID;
       unreadBadgeEl.className = 'wt-badge-hidden';
+      unreadBadgeEl.setAttribute('aria-hidden', 'true');
+      dockChatBtn.appendChild(unreadBadgeEl);
 
-      ghostTab.appendChild(chevron);
-      ghostTab.appendChild(unreadBadgeEl);
-      attachGhostTabInteractions(ghostTab);
+      dockLeaveBtn = document.createElement('button');
+      dockLeaveBtn.id = DOCK_LEAVE_BTN_ID;
+      dockLeaveBtn.className = 'wt-dock-btn wt-dock-leave-btn wt-dock-leave-offline';
+      dockLeaveBtn.type = 'button';
+      dockLeaveBtn.setAttribute('aria-label', 'Leave room');
+      dockLeaveBtn.appendChild(buildLeaveSvg());
+
+      actionsGroup.appendChild(dockLinkBtn);
+      actionsGroup.appendChild(dockChatBtn);
+      actionsGroup.appendChild(dockLeaveBtn);
+
+      dockSurface.appendChild(dockLogoBtn);
+      dockSurface.appendChild(divider);
+      dockSurface.appendChild(actionsGroup);
+      miniDock.appendChild(dockSurface);
+
+      attachMiniDockInteractions(miniDock, dockLogoBtn, dockLinkBtn, dockChatBtn, dockLeaveBtn);
 
       drawerHost.appendChild(drawerContainer);
-      drawerHost.appendChild(ghostTab);
+      drawerHost.appendChild(miniDock);
       mountTarget.appendChild(drawerHost);
 
       setDrawerCollapsed(isDrawerCollapsed, { persist: false });
       updateUnreadBadgeUI();
+      updateDockRoomStateUI();
     } else if (drawerHost.parentElement !== mountTarget) {
       mountTarget.appendChild(drawerHost);
-      applyGhostTabPosition();
+      applyMiniDockPosition();
     }
 
     return drawerContainer;
@@ -1643,6 +2131,9 @@
       }
 
       hasActiveSessionRoom = Boolean(session.roomId && session.role);
+      dockRoomId = typeof session.roomId === 'string' && session.roomId.trim() ? session.roomId.trim() : null;
+      isDockInRoom = hasActiveSessionRoom;
+      updateDockRoomStateUI();
       if (session.drawerOpen || hasActiveSessionRoom) {
         ensureDrawer();
         setDrawerCollapsed(!session.drawerOpen, { persist: false });
@@ -1790,6 +2281,15 @@
         unreadCount += 1;
         updateUnreadBadgeUI();
       }
+      return;
+    }
+
+    if (data.type === 'ROOM_STATE') {
+      dockRoomId = typeof data.roomId === 'string' && data.roomId.trim() ? data.roomId.trim() : null;
+      isDockInRoom = Boolean(data.inRoom && dockRoomId);
+      isDockConnected = Boolean(data.connected && isDockInRoom);
+      hasActiveSessionRoom = isDockInRoom;
+      updateDockRoomStateUI();
       return;
     }
 
@@ -2032,11 +2532,11 @@
       const fsTarget = getFullscreenTarget();
       if (drawerHost && fsTarget && drawerHost.parentElement !== fsTarget) {
         fsTarget.appendChild(drawerHost);
-        applyGhostTabPosition();
+        applyMiniDockPosition();
       } else if (!drawerHost && (hasActiveSessionRoom || hasPageMediaForGhost() || !isDrawerCollapsed)) {
         ensureDrawer();
       } else {
-        applyGhostTabPosition();
+        applyMiniDockPosition();
       }
       ensureEmojiLayer();
       ensureCaptionBox(activeMedia);
@@ -2067,7 +2567,7 @@
     window.addEventListener(
       'resize',
       () => {
-        applyGhostTabPosition();
+        applyMiniDockPosition();
         scheduleViewportReposition();
       },
       { passive: true }
@@ -2075,5 +2575,30 @@
     window.addEventListener('scroll', scheduleViewportReposition, { passive: true });
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+
+    try {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'session') {
+          return;
+        }
+        if ('roomId' in changes || 'role' in changes) {
+          const nextRoomId =
+            changes.roomId && typeof changes.roomId.newValue === 'string'
+              ? changes.roomId.newValue.trim()
+              : dockRoomId;
+          if ('roomId' in changes && !changes.roomId.newValue) {
+            dockRoomId = null;
+            isDockInRoom = false;
+            isDockConnected = false;
+            hasActiveSessionRoom = false;
+          } else if (nextRoomId) {
+            dockRoomId = nextRoomId;
+          }
+          updateDockRoomStateUI();
+        }
+      });
+    } catch (_err) {
+      // Ignore storage listener errors.
+    }
   }
 })();

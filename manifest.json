@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "WatchTogether Live",
   "version": "0.2.1",
-  "description": "Watch videos, embedded players, Netflix, and music in sync with friends over PeerJS DataChannels with live chat, calls, and translated captions.",
+  "description": "Watch videos, movies, and music in sync with friends via P2P voice/video calls, live chat, emojis, and translated captions.",
   "permissions": [
     "activeTab",
     "tabs",
