@@ -9,6 +9,8 @@
 All project files live at the root of the extension directory:
 
 - `AGENTS.md` — Project architecture, permissions, message contracts, and engineering rules.
+- `README.md` — End-user setup guide and Chrome "Load unpacked" installation instructions.
+- `watch-together-live-extension.zip` — Packaged archive containing the Chrome extension runtime files for direct download.
 - `manifest.json` — MV3 extension manifest declaring permissions, universal `all_frames` injection, Netflix `MAIN` world bridge, service worker, and `<all_urls>` `web_accessible_resources`.
 - `background.js` — MV3 service worker configuring action-click drawer toggling (and on-demand injection fallback), `chrome.storage.session` access levels, `chrome.tabs.onUpdated` SPA URL tracking, child-iframe `VIDEO_EVENT` relay, multi-frame media state/command orchestration, and offscreen live-translation lifecycle.
 - `content.js` — Content script injected across `<all_urls>` (`all_frames: true`, `match_origin_as_fallback: true`):
