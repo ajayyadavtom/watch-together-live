@@ -1121,8 +1121,8 @@
         user-select: none;
         touch-action: none;
         overflow: visible;
-        opacity: 0.14;
-        transition: opacity 0.2s ease;
+        opacity: 0.28;
+        transition: opacity 0.22s ease;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
         box-sizing: border-box;
       }
@@ -1156,13 +1156,25 @@
         flex-direction: column;
         align-items: center;
         border-radius: 10px 0 0 10px;
-        background: rgba(11, 11, 13, 0.92);
+        background: rgba(11, 11, 13, 0.38);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        border-right: none;
+        box-shadow: none;
+        transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+        box-sizing: border-box;
+      }
+
+      #${MINI_DOCK_ID}:hover .wt-dock-surface,
+      #${MINI_DOCK_ID}:focus-within .wt-dock-surface,
+      #${MINI_DOCK_ID}.wt-dock-dragging .wt-dock-surface,
+      #${MINI_DOCK_ID}.wt-dock-has-unread .wt-dock-surface {
+        background: rgba(11, 11, 13, 0.9);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-right: none;
-        box-shadow: -4px 0 18px rgba(0, 0, 0, 0.5);
-        box-sizing: border-box;
+        border-color: rgba(255, 255, 255, 0.09);
+        box-shadow: -4px 0 18px rgba(0, 0, 0, 0.48);
       }
 
       #${MINI_DOCK_ID} .wt-dock-divider {
