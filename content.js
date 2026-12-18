@@ -1065,7 +1065,8 @@
         position: absolute;
         top: 0;
         right: 0;
-        width: min(340px, calc(100vw - 52px));
+        width: 340px;
+        max-width: 100vw;
         height: 100%;
         z-index: 2;
         transform: translateX(0);
@@ -1121,7 +1122,7 @@
         touch-action: none;
         overflow: visible;
         opacity: 0.14;
-        transition: opacity 0.2s ease, transform 0.25s ease;
+        transition: opacity 0.2s ease;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
         box-sizing: border-box;
       }
@@ -1132,13 +1133,15 @@
 
       #${MINI_DOCK_ID}:hover,
       #${MINI_DOCK_ID}:focus-within,
-      #${MINI_DOCK_ID}.wt-dock-dragging,
-      #${MINI_DOCK_ID}.wt-dock-open {
+      #${MINI_DOCK_ID}.wt-dock-dragging {
         opacity: 1;
       }
 
+      #${MINI_DOCK_ID}.wt-dock-hidden,
       #${MINI_DOCK_ID}.wt-dock-open {
-        transform: translate3d(calc(-1 * min(340px, calc(100vw - 52px))), -50%, 0);
+        display: none;
+        opacity: 0;
+        pointer-events: none;
       }
 
       #${MINI_DOCK_ID}.wt-dock-dragging {
@@ -1146,25 +1149,26 @@
       }
 
       #${MINI_DOCK_ID} .wt-dock-surface {
-        width: 52px;
-        padding: 16px 0;
+        width: 40px;
+        padding: 11px 0;
+        margin: 0;
         display: flex;
         flex-direction: column;
         align-items: center;
-        border-radius: 12px 0 0 12px;
+        border-radius: 10px 0 0 10px;
         background: rgba(11, 11, 13, 0.92);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
         border: 1px solid rgba(255, 255, 255, 0.08);
         border-right: none;
-        box-shadow: -4px 0 22px rgba(0, 0, 0, 0.55);
+        box-shadow: -4px 0 18px rgba(0, 0, 0, 0.5);
         box-sizing: border-box;
       }
 
       #${MINI_DOCK_ID} .wt-dock-divider {
-        width: 28px;
+        width: 20px;
         height: 1px;
-        margin: 14px 0;
+        margin: 9px 0;
         background: rgba(255, 255, 255, 0.14);
         flex-shrink: 0;
       }
@@ -1173,8 +1177,10 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 20px;
+        gap: 12px;
         width: 100%;
+        margin: 0;
+        padding: 0;
       }
 
       #${MINI_DOCK_ID} .wt-dock-btn {
@@ -1183,9 +1189,9 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 34px;
-        height: 30px;
-        border-radius: 8px;
+        width: 28px;
+        height: 24px;
+        border-radius: 6px;
         color: #8e8e93;
         cursor: pointer;
         transition: color 0.16s ease, background 0.16s ease, opacity 0.16s ease, transform 0.12s ease;
@@ -1197,8 +1203,8 @@
       }
 
       #${MINI_DOCK_ID} .wt-dock-logo-btn {
-        width: 38px;
-        height: 26px;
+        width: 30px;
+        height: 20px;
         cursor: grab;
       }
 
@@ -1265,11 +1271,11 @@
 
       #${DOCK_TOOLTIP_ID} {
         position: absolute;
-        right: calc(100% + 14px);
+        right: calc(100% + 12px);
         top: 50%;
         transform: translateY(-50%) translateX(4px);
-        padding: 4px 9px;
-        border-radius: 7px;
+        padding: 4px 8px;
+        border-radius: 6px;
         background: rgba(11, 11, 13, 0.96);
         border: 1px solid rgba(255, 255, 255, 0.14);
         box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
@@ -1292,17 +1298,17 @@
       #${UNREAD_BADGE_ID} {
         position: absolute;
         top: -4px;
-        right: -5px;
-        min-width: 17px;
-        height: 17px;
+        right: -4px;
+        min-width: 15px;
+        height: 15px;
         padding: 0 4px;
         border-radius: 999px;
         background: #ff453a;
         color: #ffffff;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-        font-size: 10px;
+        font-size: 9.5px;
         font-weight: 700;
-        line-height: 17px;
+        line-height: 15px;
         text-align: center;
         box-sizing: border-box;
         pointer-events: none;
@@ -1565,8 +1571,8 @@
   }
 
   function getClampedMiniDockTopPx(targetPx) {
-    const viewportHeight = Math.max(240, window.innerHeight || 720);
-    const dockHeight = miniDock ? miniDock.offsetHeight || 226 : 226;
+    const viewportHeight = Math.max(200, window.innerHeight || 720);
+    const dockHeight = miniDock ? miniDock.offsetHeight || 158 : 158;
     const halfDock = Math.ceil(dockHeight / 2) + 12;
     const minPx = Math.min(halfDock, Math.floor(viewportHeight / 2));
     const maxPx = Math.max(minPx, viewportHeight - minPx);
@@ -1577,7 +1583,7 @@
     if (!IS_TOP_FRAME || !miniDock) {
       return;
     }
-    const viewportHeight = Math.max(240, window.innerHeight || 720);
+    const viewportHeight = Math.max(200, window.innerHeight || 720);
     const topPx = getClampedMiniDockTopPx(ghostTopRatio * viewportHeight);
     miniDock.style.setProperty('top', `${topPx}px`, 'important');
   }
@@ -1636,7 +1642,9 @@
         drawerContainer.style.setProperty('box-shadow', 'none', 'important');
         drawerContainer.style.setProperty('pointer-events', 'none', 'important');
         miniDock.classList.add('wt-dock-collapsed');
-        miniDock.classList.remove('wt-dock-open');
+        miniDock.classList.remove('wt-dock-open', 'wt-dock-hidden');
+        miniDock.style.setProperty('display', 'block', 'important');
+        miniDock.style.setProperty('pointer-events', 'auto', 'important');
         if (dockChatBtn) {
           dockChatBtn.setAttribute('aria-expanded', 'false');
           dockChatBtn.title = 'Show chat drawer (Alt+W)';
@@ -1650,12 +1658,13 @@
         drawerContainer.style.setProperty('box-shadow', '-8px 0 28px rgba(0, 0, 0, 0.5)', 'important');
         drawerContainer.style.setProperty('pointer-events', 'auto', 'important');
         miniDock.classList.remove('wt-dock-collapsed');
-        miniDock.classList.add('wt-dock-open');
+        miniDock.classList.add('wt-dock-open', 'wt-dock-hidden');
+        miniDock.style.setProperty('display', 'none', 'important');
+        miniDock.style.setProperty('pointer-events', 'none', 'important');
         if (dockChatBtn) {
           dockChatBtn.setAttribute('aria-expanded', 'true');
           dockChatBtn.title = 'Hide chat drawer (Alt+W)';
         }
-        applyMiniDockPosition();
         updateUnreadBadgeUI();
       }
     }
@@ -1680,8 +1689,8 @@
   function buildLogoSvg() {
     const svg = createSvgElement('svg', {
       viewBox: '0 0 36 22',
-      width: '30',
-      height: '18',
+      width: '22',
+      height: '14',
       'aria-hidden': 'true',
     });
     const defs = createSvgElement('defs');
@@ -1716,11 +1725,11 @@
   function buildLinkSvg() {
     const svg = createSvgElement('svg', {
       viewBox: '0 0 24 24',
-      width: '20',
-      height: '20',
+      width: '16',
+      height: '16',
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': '2',
+      'stroke-width': '1.9',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       'aria-hidden': 'true',
@@ -1742,11 +1751,11 @@
     const svg = createSvgElement('svg', {
       class: 'wt-chat-svg-closed',
       viewBox: '0 0 24 24',
-      width: '20',
-      height: '20',
+      width: '16',
+      height: '16',
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': '2',
+      'stroke-width': '1.9',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       'aria-hidden': 'true',
@@ -1776,11 +1785,11 @@
     const svg = createSvgElement('svg', {
       class: 'wt-chat-svg-open',
       viewBox: '0 0 24 24',
-      width: '20',
-      height: '20',
+      width: '16',
+      height: '16',
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': '2',
+      'stroke-width': '1.9',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       'aria-hidden': 'true',
@@ -1796,11 +1805,11 @@
   function buildLeaveSvg() {
     const svg = createSvgElement('svg', {
       viewBox: '0 0 24 24',
-      width: '20',
-      height: '20',
+      width: '16',
+      height: '16',
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': '2',
+      'stroke-width': '1.9',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       'aria-hidden': 'true',
@@ -1839,7 +1848,7 @@
       }
       activeDrag.didDrag = true;
       dockEl.classList.add('wt-dock-dragging');
-      const viewportHeight = Math.max(240, window.innerHeight || 720);
+      const viewportHeight = Math.max(200, window.innerHeight || 720);
       const nextTopPx = getClampedMiniDockTopPx(activeDrag.startTopPx + deltaY);
       ghostTopRatio = Math.max(0.06, Math.min(0.94, nextTopPx / viewportHeight));
       dockEl.style.setProperty('top', `${nextTopPx}px`, 'important');
@@ -1885,7 +1894,7 @@
       if (evt.button !== undefined && evt.button !== 0) {
         return;
       }
-      const viewportHeight = Math.max(240, window.innerHeight || 720);
+      const viewportHeight = Math.max(200, window.innerHeight || 720);
       activeDrag = {
         startY: evt.clientY,
         startTopPx: getClampedMiniDockTopPx(ghostTopRatio * viewportHeight),
