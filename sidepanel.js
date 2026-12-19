@@ -1570,10 +1570,23 @@
       callerName,
       needsHostRingtone: false,
     });
-    startRingtone(callerName);
-    if (document.hidden || !isEmbeddedInDrawer) {
-      chrome.runtime.sendMessage({ type: 'INCOMING_CALL_NOTIFY', callerName }).catch(() => {});
-    }
+    chrome.runtime
+      .sendMessage({
+        type: 'INCOMING_CALL_NOTIFY',
+        callerName,
+        playRingtone: true,
+        showSystemNotification: document.hidden || !isEmbeddedInDrawer,
+      })
+      .then((res) => {
+        if (!res?.ok && pendingIncomingCall) {
+          startRingtone(callerName);
+        }
+      })
+      .catch(() => {
+        if (pendingIncomingCall) {
+          startRingtone(callerName);
+        }
+      });
   }
 
   function clearIncomingCallUI() {
@@ -3970,13 +3983,17 @@
       flushPendingSeenReceipts();
       resumeCallMediaPlayback();
       if (pendingIncomingCall) {
-        chrome.runtime.sendMessage({ type: 'INCOMING_CALL_CLEAR' }).catch(() => {});
+        chrome.runtime
+          .sendMessage({ type: 'INCOMING_CALL_CLEAR', notificationOnly: true })
+          .catch(() => {});
       }
     } else if (pendingIncomingCall) {
       chrome.runtime
         .sendMessage({
           type: 'INCOMING_CALL_NOTIFY',
           callerName: pendingIncomingPeerName,
+          playRingtone: false,
+          showSystemNotification: true,
         })
         .catch(() => {});
     }
@@ -3986,8 +4003,15 @@
     cleanupPeer();
   });
 
+  window.addEventListener('pointerdown', () => {
+    flushPendingSeenReceipts();
+  });
+
   // Initialize & auto-rejoin saved session after page reload or cross-site navigation
   async function initializeSidepanel() {
+    if (isEmbeddedInDrawer) {
+      postToParentDrawer({ type: 'IFRAME_READY' });
+    }
     await loadSavedProfile();
     await resolveHostTabContext();
     await refreshTabVideoStatus();

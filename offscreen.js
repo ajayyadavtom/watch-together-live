@@ -11,6 +11,68 @@
   let isStarting = false;
   let queuedAudio = [];
   let sessionId = 0;
+  let ringtoneCtx = null;
+  let ringtoneTimer = null;
+
+  function playRingtonePulse(ctx) {
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 523.25, start: 0, dur: 0.16 },
+      { freq: 659.25, start: 0.2, dur: 0.2 },
+    ];
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    }
+  }
+
+  async function startRingtone() {
+    if (ringtoneTimer) {
+      return { ok: true };
+    }
+    const AudioCtx = self.AudioContext || self.webkitAudioContext;
+    if (!AudioCtx) {
+      return { ok: false, error: 'AudioContext unavailable' };
+    }
+    try {
+      ringtoneCtx = new AudioCtx();
+      await ringtoneCtx.resume().catch(() => {});
+      playRingtonePulse(ringtoneCtx);
+      ringtoneTimer = setInterval(() => {
+        if (!ringtoneCtx) return;
+        if (ringtoneCtx.state === 'suspended') {
+          ringtoneCtx.resume().catch(() => {});
+        }
+        playRingtonePulse(ringtoneCtx);
+      }, 2400);
+      return { ok: true, state: ringtoneCtx.state };
+    } catch (error) {
+      await stopRingtone();
+      return { ok: false, error: error?.message || 'Unable to start ringtone' };
+    }
+  }
+
+  async function stopRingtone() {
+    if (ringtoneTimer) {
+      clearInterval(ringtoneTimer);
+      ringtoneTimer = null;
+    }
+    if (ringtoneCtx) {
+      await ringtoneCtx.close().catch(() => {});
+      ringtoneCtx = null;
+    }
+    return { ok: true, translationActive: Boolean(stream) };
+  }
 
   function notify(payload) {
     chrome.runtime.sendMessage(payload).catch(() => {});
@@ -193,7 +255,7 @@
       audioContext = null;
     }
     config = null;
-    return { ok: true };
+    return { ok: true, ringtoneActive: Boolean(ringtoneTimer) };
   }
 
   async function updateConfig(nextConfig = {}) {
@@ -218,6 +280,14 @@
     }
     if (message?.type === 'OFFSCREEN_CONFIG') {
       updateConfig(message.config).then(sendResponse);
+      return true;
+    }
+    if (message?.type === 'OFFSCREEN_RING_START') {
+      startRingtone().then(sendResponse);
+      return true;
+    }
+    if (message?.type === 'OFFSCREEN_RING_STOP') {
+      stopRingtone().then(sendResponse);
       return true;
     }
     return false;
