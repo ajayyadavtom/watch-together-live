@@ -9,6 +9,10 @@
   const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
   const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync';
   const STORAGE_KEY_CHAT_SOUND_MUTED = 'wt_chat_sound_muted';
+  const STORAGE_KEY_GIPHY_API = 'wt_giphy_api_key';
+  const STORAGE_KEY_RECENT_GIFS = 'wt_recent_gifs';
+  const MAX_GIF_FILE_BYTES = 2.5 * 1024 * 1024;
+  const MAX_RECENT_GIFS = 12;
   const GOOGLE_STUN_SERVER = { urls: 'stun:stun.l.google.com:19302' };
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
@@ -99,10 +103,28 @@
   const toggleCamBtn = document.getElementById('toggle-cam-btn');
   const toggleCamLabelEl = document.getElementById('toggle-cam-label');
 
+  const chatPanelEl = document.querySelector('.chat-panel');
   const chatMessagesEl = document.getElementById('chat-messages');
   const chatEmptyStateEl = document.getElementById('chat-empty-state');
   const emojiBarEl = document.getElementById('emoji-bar');
   const chatForm = document.getElementById('chat-form');
+  const gifPickerBtn = document.getElementById('gif-picker-btn');
+  const gifPopoverEl = document.getElementById('gif-popover');
+  const gifUploadBtn = document.getElementById('gif-upload-btn');
+  const gifKeyToggleBtn = document.getElementById('gif-key-toggle-btn');
+  const gifPopoverCloseBtn = document.getElementById('gif-popover-close-btn');
+  const gifFileInput = document.getElementById('gif-file-input');
+  const gifKeyRowEl = document.getElementById('gif-key-row');
+  const gifApiKeyInput = document.getElementById('gif-api-key-input');
+  const gifKeySaveBtn = document.getElementById('gif-key-save-btn');
+  const gifUrlInput = document.getElementById('gif-url-input');
+  const gifUrlSendBtn = document.getElementById('gif-url-send-btn');
+  const gifUrlPreviewWrapEl = document.getElementById('gif-url-preview-wrap');
+  const gifUrlPreviewEl = document.getElementById('gif-url-preview');
+  const gifSearchForm = document.getElementById('gif-search-form');
+  const gifSearchInput = document.getElementById('gif-search-input');
+  const gifGridStatusEl = document.getElementById('gif-grid-status');
+  const gifGridEl = document.getElementById('gif-grid');
   const chatInput = document.getElementById('chat-input');
   const chatSendBtn = document.getElementById('chat-send-btn');
   const chatSoundBtn = document.getElementById('chat-sound-btn');
@@ -128,6 +150,9 @@
   let hasAutoCollapsedOnConnect = false;
   let parentReqCounter = 0;
   let lastSharedVideoUrl = '';
+  let giphyApiKey = '';
+  /** @type {string[]} */
+  let recentGifUrls = [];
 
   /** @type {Map<string, (response: any) => void>} */
   const pendingParentRequests = new Map();
@@ -351,10 +376,16 @@
 
   function updateChatComposerState() {
     const canChat = getOpenConnections().length > 0;
+    if (gifPickerBtn) {
+      gifPickerBtn.disabled = !canChat;
+    }
+    if (!canChat && typeof closeGifPopover === 'function') {
+      closeGifPopover();
+    }
     chatInput.disabled = !canChat;
     chatSendBtn.disabled = !canChat;
     chatInput.placeholder = canChat
-      ? 'Message room...'
+      ? 'Message or paste GIF...'
       : role === 'host'
         ? 'Waiting for peer...'
         : 'Connect to chat...';
@@ -605,7 +636,135 @@
     }
   }
 
-  function appendChatMessage({ id = null, author, text, timestamp, isSelf }) {
+  function isSafeGifSrc(value) {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return false;
+    }
+    if (/^data:image\/(?:gif|webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+      return true;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function normalizeGifUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') {
+      return '';
+    }
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      return '';
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return '';
+      }
+      if (/^i\.imgur\.com$/i.test(parsed.hostname) && /\.gifv$/i.test(parsed.pathname)) {
+        parsed.pathname = parsed.pathname.replace(/\.gifv$/i, '.gif');
+        return parsed.toString();
+      }
+      if (/^(?:www\.)?giphy\.com$/i.test(parsed.hostname)) {
+        const giphyMatch = parsed.pathname.match(/\/(?:gifs|embed)\/(?:.*-)?([A-Za-z0-9]+)\/?$/);
+        if (giphyMatch && giphyMatch[1]) {
+          return `https://media.giphy.com/media/${giphyMatch[1]}/giphy.gif`;
+        }
+      }
+      return parsed.toString();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function isLikelyGifUrl(rawUrl) {
+    const normalized = normalizeGifUrl(rawUrl);
+    if (!normalized) {
+      return false;
+    }
+    try {
+      const parsed = new URL(normalized);
+      if (/\.(?:gif|gifv|webp)(?:$|\?)/i.test(parsed.pathname + parsed.search)) {
+        return true;
+      }
+      if (/^(?:media\d*|c|i)\.(?:tenor|giphy)\.com$/i.test(parsed.hostname)) {
+        return true;
+      }
+      if (/^(?:www\.)?giphy\.com$/i.test(parsed.hostname) && /\/(?:gifs|embed)\//i.test(parsed.pathname)) {
+        return true;
+      }
+      return false;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function extractGifUrlFromText(rawText) {
+    if (typeof rawText !== 'string') {
+      return null;
+    }
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (!/\s/.test(trimmed) && isLikelyGifUrl(trimmed)) {
+      return { gifUrl: normalizeGifUrl(trimmed), captionText: '' };
+    }
+    const tokens = trimmed.split(/\s+/);
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (isLikelyGifUrl(tokens[i])) {
+        const gifUrl = normalizeGifUrl(tokens[i]);
+        const remaining = [...tokens.slice(0, i), ...tokens.slice(i + 1)].join(' ').trim();
+        return { gifUrl, captionText: remaining };
+      }
+    }
+    return null;
+  }
+
+  function extractGifFromClipboardHtml(html) {
+    if (typeof html !== 'string' || !html.includes('<img')) {
+      return '';
+    }
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const imgs = doc.querySelectorAll('img[src]');
+      for (const img of imgs) {
+        const src = img.getAttribute('src') || '';
+        const normalized = normalizeGifUrl(src);
+        if (!normalized) {
+          continue;
+        }
+        if (
+          isLikelyGifUrl(normalized) ||
+          /gif/i.test(normalized) ||
+          /(?:tenor|giphy|imgur|klipy)/i.test(normalized)
+        ) {
+          return normalized;
+        }
+      }
+    } catch (_err) {
+      // Ignore malformed clipboard HTML.
+    }
+    return '';
+  }
+
+  function appendChatMessage({ id = null, author, text = '', gifUrl = '', gifAlt = 'GIF', timestamp, isSelf }) {
+    const safeGifUrl = isSafeGifSrc(gifUrl) ? gifUrl.trim() : '';
+    const rawText = typeof text === 'string' ? text.trim() : '';
+    const captionText =
+      safeGifUrl && (rawText === '[GIF]' || rawText === safeGifUrl) ? '' : rawText;
+
+    if (!captionText && !safeGifUrl) {
+      return;
+    }
+
     if (chatEmptyStateEl) {
       chatEmptyStateEl.classList.add('hidden');
     }
@@ -630,8 +789,53 @@
     meta.appendChild(timeSpan);
 
     const bubble = document.createElement('div');
-    bubble.className = 'chat-bubble';
-    bubble.textContent = text;
+    bubble.className = safeGifUrl ? 'chat-bubble has-gif' : 'chat-bubble';
+
+    if (safeGifUrl) {
+      const img = document.createElement('img');
+      img.className = 'chat-gif-img';
+      img.loading = 'lazy';
+      img.alt = typeof gifAlt === 'string' && gifAlt.trim() ? gifAlt.trim() : 'GIF';
+      img.src = safeGifUrl;
+
+      img.addEventListener('load', () => {
+        const nearBottom =
+          chatMessagesEl.scrollHeight - chatMessagesEl.scrollTop - chatMessagesEl.clientHeight <= 240;
+        if (nearBottom) {
+          chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+        }
+      });
+
+      img.addEventListener('error', () => {
+        if (!img.parentElement) {
+          return;
+        }
+        img.remove();
+        bubble.classList.remove('has-gif');
+        if (/^https?:\/\//i.test(safeGifUrl)) {
+          const link = document.createElement('a');
+          link.className = 'chat-gif-fallback';
+          link.href = safeGifUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = safeGifUrl;
+          bubble.prepend(link);
+        } else if (!captionText) {
+          bubble.textContent = '[GIF failed to load]';
+        }
+      });
+
+      bubble.appendChild(img);
+
+      if (captionText) {
+        const captionEl = document.createElement('div');
+        captionEl.className = 'chat-gif-caption';
+        captionEl.textContent = captionText;
+        bubble.appendChild(captionEl);
+      }
+    } else {
+      bubble.textContent = captionText;
+    }
 
     row.appendChild(meta);
     row.appendChild(bubble);
@@ -2237,12 +2441,26 @@
     }
 
     if (data.type === 'CHAT') {
-      const text = typeof data.text === 'string' ? data.text.trim() : '';
-      if (!text) {
+      const rawText = typeof data.text === 'string' ? data.text.trim() : '';
+      const rawGifUrl = typeof data.gifUrl === 'string' ? data.gifUrl.trim() : '';
+      let gifUrl = isSafeGifSrc(rawGifUrl) ? rawGifUrl : '';
+      let text = rawText;
+
+      if (!gifUrl && rawText) {
+        const extracted = extractGifUrlFromText(rawText);
+        if (extracted) {
+          gifUrl = extracted.gifUrl;
+          text = extracted.captionText;
+        }
+      }
+
+      if (!text && !gifUrl) {
         return;
       }
+
       const msgId = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : null;
       const author = sanitizeName(data.author) || (entry ? entry.name : 'Peer');
+      const gifAlt = typeof data.gifAlt === 'string' && data.gifAlt.trim() ? data.gifAlt.trim() : 'GIF';
       const timestamp = typeof data.timestamp === 'number' ? data.timestamp : Date.now();
 
       const activeNow = isChatActiveAndVisible();
@@ -2250,14 +2468,23 @@
         id: msgId,
         author,
         text,
+        gifUrl,
+        gifAlt,
         timestamp,
         isSelf: false,
       });
+
+      const notifyText = gifUrl
+        ? text && text !== '[GIF]'
+          ? text
+          : 'Sent a GIF'
+        : text;
+
       postToParentDrawer({
         type: 'CHAT_RECEIVED',
         id: msgId,
         author,
-        text,
+        text: notifyText,
         timestamp,
         unread: !activeNow,
       });
@@ -2295,6 +2522,8 @@
             id: msgId,
             author,
             text,
+            gifUrl: gifUrl || undefined,
+            gifAlt: gifUrl ? gifAlt : undefined,
             timestamp,
           },
           sourceConn.peer
@@ -3041,6 +3270,240 @@
     syncActivityTextEl.textContent = `You synced · ${formatDuration(state.currentTime)}`;
   }
 
+  function recordRecentGif(gifUrl) {
+    if (!/^https?:\/\//i.test(gifUrl)) {
+      return;
+    }
+    recentGifUrls = [gifUrl, ...recentGifUrls.filter((item) => item !== gifUrl)].slice(0, MAX_RECENT_GIFS);
+    chrome.storage.local.set({ [STORAGE_KEY_RECENT_GIFS]: recentGifUrls }).catch(() => {});
+  }
+
+  function renderGifGrid(items, emptyMessage) {
+    if (!gifGridEl || !gifGridStatusEl) {
+      return;
+    }
+    gifGridEl.textContent = '';
+    if (!Array.isArray(items) || items.length === 0) {
+      gifGridStatusEl.textContent = emptyMessage;
+      return;
+    }
+    gifGridStatusEl.textContent = 'Click a GIF to send:';
+    for (const item of items) {
+      const sendUrl = isSafeGifSrc(item.url) ? item.url : '';
+      const previewUrl = isSafeGifSrc(item.previewUrl || item.url) ? item.previewUrl || item.url : sendUrl;
+      if (!sendUrl) {
+        continue;
+      }
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'gif-tile';
+      tile.title = item.title || 'Send GIF';
+
+      const img = document.createElement('img');
+      img.src = previewUrl;
+      img.alt = item.title || 'GIF';
+      img.loading = 'lazy';
+      tile.appendChild(img);
+
+      tile.addEventListener('click', () => {
+        sendGifMessage(sendUrl, { alt: item.title || 'GIF' });
+      });
+
+      gifGridEl.appendChild(tile);
+    }
+  }
+
+  function renderRecentGifs() {
+    const items = recentGifUrls.map((url) => ({ url, previewUrl: url, title: 'Recent GIF' }));
+    renderGifGrid(
+      items,
+      giphyApiKey
+        ? 'Search GIPHY above, paste a GIF URL, or upload a .gif file.'
+        : 'Paste a GIF URL, press Win + . / Ctrl+V in chat, upload a .gif, or click Key to add a free GIPHY key.'
+    );
+  }
+
+  async function searchGiphyGifs(rawQuery = '') {
+    if (!gifGridStatusEl || !gifGridEl) {
+      return;
+    }
+    if (!giphyApiKey) {
+      if (gifKeyRowEl) {
+        gifKeyRowEl.classList.remove('hidden');
+      }
+      if (gifKeyToggleBtn) {
+        gifKeyToggleBtn.setAttribute('aria-expanded', 'true');
+      }
+      gifGridStatusEl.textContent = 'Enter a free GIPHY API key above to search GIFs, or paste/upload any GIF.';
+      return;
+    }
+
+    const query = rawQuery.trim();
+    gifGridStatusEl.textContent = query ? `Searching "${query}"...` : 'Loading trending GIFs...';
+    gifGridEl.textContent = '';
+
+    try {
+      const endpoint = query
+        ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyApiKey)}&q=${encodeURIComponent(query)}&limit=12&rating=pg-13`
+        : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyApiKey)}&limit=12&rating=pg-13`;
+      const resp = await fetch(endpoint);
+      if (!resp.ok) {
+        throw new Error(`GIPHY returned HTTP ${resp.status}`);
+      }
+      const json = await resp.json();
+      const results = Array.isArray(json?.data)
+        ? json.data
+            .map((entry) => ({
+              url: entry?.images?.fixed_height?.url || entry?.images?.original?.url || '',
+              previewUrl:
+                entry?.images?.fixed_height_small?.url ||
+                entry?.images?.fixed_width_small?.url ||
+                entry?.images?.fixed_height?.url ||
+                '',
+              title: entry?.title || 'GIPHY GIF',
+            }))
+            .filter((item) => Boolean(item.url))
+        : [];
+      renderGifGrid(results, 'No GIFs matched your search. Try another word or paste a GIF URL.');
+    } catch (err) {
+      gifGridStatusEl.textContent =
+        err && err.message ? `GIPHY search failed: ${err.message}` : 'Could not load GIPHY GIFs.';
+    }
+  }
+
+  function updateGifUrlPreview(rawUrl) {
+    if (!gifUrlPreviewWrapEl || !gifUrlPreviewEl) {
+      return;
+    }
+    const normalized = normalizeGifUrl(rawUrl);
+    if (!normalized) {
+      gifUrlPreviewEl.removeAttribute('src');
+      gifUrlPreviewWrapEl.classList.add('hidden');
+      return;
+    }
+    gifUrlPreviewEl.src = normalized;
+    gifUrlPreviewWrapEl.classList.remove('hidden');
+  }
+
+  function openGifPopover() {
+    if (!gifPopoverEl || !gifPickerBtn || getOpenConnections().length === 0) {
+      return;
+    }
+    gifPopoverEl.classList.remove('hidden');
+    gifPickerBtn.setAttribute('aria-expanded', 'true');
+    gifPickerBtn.classList.add('is-active');
+    if (giphyApiKey && gifSearchInput && !gifSearchInput.value.trim()) {
+      searchGiphyGifs('');
+    } else if (!gifGridEl || gifGridEl.children.length === 0) {
+      renderRecentGifs();
+    }
+    if (giphyApiKey && gifSearchInput) {
+      gifSearchInput.focus();
+    } else if (gifUrlInput) {
+      gifUrlInput.focus();
+    }
+  }
+
+  function closeGifPopover() {
+    if (!gifPopoverEl || !gifPickerBtn) {
+      return;
+    }
+    gifPopoverEl.classList.add('hidden');
+    gifPickerBtn.setAttribute('aria-expanded', 'false');
+    gifPickerBtn.classList.remove('is-active');
+  }
+
+  function toggleGifPopover() {
+    if (!gifPopoverEl) {
+      return;
+    }
+    if (gifPopoverEl.classList.contains('hidden')) {
+      openGifPopover();
+    } else {
+      closeGifPopover();
+    }
+  }
+
+  function sendGifMessage(gifUrl, { caption = '', alt = 'GIF' } = {}) {
+    if (getOpenConnections().length === 0) {
+      showAlert('Connect with a peer before sending GIFs.', 'info');
+      return false;
+    }
+    const safeUrl = isSafeGifSrc(gifUrl) ? gifUrl.trim() : '';
+    if (!safeUrl) {
+      showAlert('Please choose or paste a valid GIF URL or image file.', 'info');
+      return false;
+    }
+
+    const cleanCaption = typeof caption === 'string' ? caption.trim().slice(0, 500) : '';
+    const cleanAlt = typeof alt === 'string' && alt.trim() ? alt.trim().slice(0, 80) : 'GIF';
+    const id = generateMessageId();
+    const timestamp = Date.now();
+    const payload = {
+      type: 'CHAT',
+      id,
+      author: displayName,
+      text: cleanCaption || '[GIF]',
+      gifUrl: safeUrl,
+      gifAlt: cleanAlt,
+      timestamp,
+    };
+
+    broadcastToPeers(payload);
+    appendChatMessage({
+      id,
+      author: displayName,
+      text: cleanCaption,
+      gifUrl: safeUrl,
+      gifAlt: cleanAlt,
+      timestamp,
+      isSelf: true,
+    });
+    recordRecentGif(safeUrl);
+
+    if (gifUrlInput) {
+      gifUrlInput.value = '';
+      updateGifUrlPreview('');
+    }
+    closeGifPopover();
+    chatInput.focus();
+    return true;
+  }
+
+  function handleGifFile(file) {
+    if (!file) {
+      return;
+    }
+    if (getOpenConnections().length === 0) {
+      showAlert('Connect with a peer before sending a GIF.', 'info');
+      return;
+    }
+    const isImage =
+      (typeof file.type === 'string' && /^image\/(?:gif|webp|png|jpeg)$/i.test(file.type)) ||
+      /\.(?:gif|webp|png|jpe?g)$/i.test(file.name || '');
+    if (!isImage) {
+      showAlert('Only GIF, WebP, PNG, or JPEG images can be sent in chat.', 'info');
+      return;
+    }
+    if (file.size > MAX_GIF_FILE_BYTES) {
+      showAlert('Image/GIF is too large for P2P chat (max 2.5 MB). Try pasting its URL instead.', 'info');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && isSafeGifSrc(reader.result)) {
+        sendGifMessage(reader.result, { alt: file.name || 'GIF' });
+      } else {
+        showAlert('Could not read the selected GIF file.');
+      }
+    };
+    reader.onerror = () => {
+      showAlert('Failed to read the selected GIF file.');
+    };
+    reader.readAsDataURL(file);
+  }
+
   function sendChatMessage(rawText) {
     const text = rawText.trim();
     if (!text) {
@@ -3052,13 +3515,21 @@
       return;
     }
 
+    const extractedGif = extractGifUrlFromText(text);
+    if (extractedGif) {
+      sendGifMessage(extractedGif.gifUrl, { caption: extractedGif.captionText });
+      chatInput.value = '';
+      chatInput.focus();
+      return;
+    }
+
     const id = generateMessageId();
     const timestamp = Date.now();
     const payload = {
       type: 'CHAT',
       id,
       author: displayName,
-      text,
+      text: text.slice(0, 1000),
       timestamp,
     };
 
@@ -3066,7 +3537,7 @@
     appendChatMessage({
       id,
       author: displayName,
-      text,
+      text: payload.text,
       timestamp,
       isSelf: true,
     });
@@ -3082,6 +3553,8 @@
         STORAGE_KEY_SARVAM_API,
         STORAGE_KEY_AUTO_SYNC,
         STORAGE_KEY_CHAT_SOUND_MUTED,
+        STORAGE_KEY_GIPHY_API,
+        STORAGE_KEY_RECENT_GIFS,
       ]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
@@ -3103,6 +3576,17 @@
       }
       if (typeof stored[STORAGE_KEY_CHAT_SOUND_MUTED] === 'boolean') {
         isChatSoundMuted = stored[STORAGE_KEY_CHAT_SOUND_MUTED];
+      }
+      if (typeof stored[STORAGE_KEY_GIPHY_API] === 'string') {
+        giphyApiKey = stored[STORAGE_KEY_GIPHY_API].trim();
+        if (gifApiKeyInput) {
+          gifApiKeyInput.value = giphyApiKey;
+        }
+      }
+      if (Array.isArray(stored[STORAGE_KEY_RECENT_GIFS])) {
+        recentGifUrls = stored[STORAGE_KEY_RECENT_GIFS]
+          .filter((item) => typeof item === 'string' && /^https?:\/\//i.test(item))
+          .slice(0, MAX_RECENT_GIFS);
       }
     } catch (_err) {
       // Fallback to defaults.
@@ -3274,6 +3758,161 @@
       isChatSoundMuted = !isChatSoundMuted;
       updateChatSoundBtnUI();
       chrome.storage.local.set({ [STORAGE_KEY_CHAT_SOUND_MUTED]: isChatSoundMuted }).catch(() => {});
+    });
+  }
+
+  if (gifPickerBtn) {
+    gifPickerBtn.addEventListener('click', toggleGifPopover);
+  }
+  if (gifPopoverCloseBtn) {
+    gifPopoverCloseBtn.addEventListener('click', closeGifPopover);
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && gifPopoverEl && !gifPopoverEl.classList.contains('hidden')) {
+      closeGifPopover();
+    }
+  });
+  if (gifUploadBtn && gifFileInput) {
+    gifUploadBtn.addEventListener('click', () => {
+      gifFileInput.value = '';
+      gifFileInput.click();
+    });
+    gifFileInput.addEventListener('change', () => {
+      const file = gifFileInput.files && gifFileInput.files[0];
+      if (file) {
+        handleGifFile(file);
+      }
+    });
+  }
+  if (gifKeyToggleBtn && gifKeyRowEl) {
+    gifKeyToggleBtn.addEventListener('click', () => {
+      const hidden = gifKeyRowEl.classList.toggle('hidden');
+      gifKeyToggleBtn.setAttribute('aria-expanded', String(!hidden));
+      if (!hidden && gifApiKeyInput) {
+        gifApiKeyInput.focus();
+      }
+    });
+  }
+  if (gifKeySaveBtn && gifApiKeyInput) {
+    gifKeySaveBtn.addEventListener('click', () => {
+      giphyApiKey = gifApiKeyInput.value.trim();
+      chrome.storage.local.set({ [STORAGE_KEY_GIPHY_API]: giphyApiKey }).catch(() => {});
+      if (gifKeyRowEl) {
+        gifKeyRowEl.classList.add('hidden');
+      }
+      if (gifKeyToggleBtn) {
+        gifKeyToggleBtn.setAttribute('aria-expanded', 'false');
+      }
+      if (giphyApiKey) {
+        searchGiphyGifs(gifSearchInput ? gifSearchInput.value : '');
+      } else {
+        renderRecentGifs();
+      }
+    });
+  }
+  if (gifUrlInput) {
+    gifUrlInput.addEventListener('input', () => {
+      updateGifUrlPreview(gifUrlInput.value);
+    });
+    gifUrlInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        const normalized = normalizeGifUrl(gifUrlInput.value);
+        if (normalized) {
+          sendGifMessage(normalized);
+        }
+      }
+    });
+  }
+  if (gifUrlSendBtn && gifUrlInput) {
+    gifUrlSendBtn.addEventListener('click', () => {
+      const normalized = normalizeGifUrl(gifUrlInput.value);
+      if (!normalized) {
+        showAlert('Enter a valid https:// GIF or image URL.', 'info');
+        gifUrlInput.focus();
+        return;
+      }
+      sendGifMessage(normalized);
+    });
+  }
+  if (gifSearchForm && gifSearchInput) {
+    gifSearchForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      searchGiphyGifs(gifSearchInput.value);
+    });
+  }
+
+  function handleChatPasteEvent(event) {
+    const clipboardData = event.clipboardData;
+    if (!clipboardData || getOpenConnections().length === 0) {
+      return;
+    }
+    const html = clipboardData.getData('text/html');
+    const htmlGifUrl = extractGifFromClipboardHtml(html);
+    if (htmlGifUrl) {
+      event.preventDefault();
+      sendGifMessage(htmlGifUrl);
+      return;
+    }
+
+    const files = clipboardData.files;
+    if (files && files.length > 0) {
+      for (const file of files) {
+        if (file && (/^image\//i.test(file.type) || /\.(?:gif|webp|png|jpe?g)$/i.test(file.name || ''))) {
+          event.preventDefault();
+          handleGifFile(file);
+          return;
+        }
+      }
+    }
+
+    const items = clipboardData.items;
+    if (items) {
+      for (const item of items) {
+        if (item.kind === 'file' && /^image\//i.test(item.type)) {
+          const blob = item.getAsFile();
+          if (blob) {
+            event.preventDefault();
+            handleGifFile(blob);
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  chatInput.addEventListener('paste', handleChatPasteEvent);
+  if (chatPanelEl) {
+    chatPanelEl.addEventListener('paste', (event) => {
+      if (event.target === gifUrlInput || event.target === gifSearchInput || event.target === gifApiKeyInput) {
+        return;
+      }
+      handleChatPasteEvent(event);
+    });
+    chatPanelEl.addEventListener('dragover', (event) => {
+      if (getOpenConnections().length === 0) {
+        return;
+      }
+      if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files')) {
+        event.preventDefault();
+        chatPanelEl.classList.add('is-drag-over');
+      }
+    });
+    chatPanelEl.addEventListener('dragleave', (event) => {
+      if (!chatPanelEl.contains(event.relatedTarget)) {
+        chatPanelEl.classList.remove('is-drag-over');
+      }
+    });
+    chatPanelEl.addEventListener('drop', (event) => {
+      chatPanelEl.classList.remove('is-drag-over');
+      if (getOpenConnections().length === 0) {
+        return;
+      }
+      const files = event.dataTransfer && event.dataTransfer.files;
+      if (files && files.length > 0) {
+        event.preventDefault();
+        handleGifFile(files[0]);
+      }
     });
   }
 
