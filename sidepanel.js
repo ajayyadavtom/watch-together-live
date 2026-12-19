@@ -668,7 +668,6 @@
     if (gif) {
       const img = document.createElement('img');
       img.className = 'chat-gif-img';
-      img.loading = 'lazy';
       img.alt = gif.alt || (typeof gifAlt === 'string' && gifAlt.trim() ? gifAlt.trim() : 'GIF');
       img.src = gif.src;
 

@@ -50,7 +50,8 @@
         "permissions.html",
         "permissions.js",
         "ringtone.mp3",
-        "assets/notify.mp3"
+        "assets/notify.mp3",
+        "assets/gifs/*.gif"
       ],
       "matches": ["<all_urls>"]
     }

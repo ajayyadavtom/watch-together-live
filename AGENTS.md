@@ -39,7 +39,7 @@ Declared in `manifest.json`:
 - `"background"`: `{ "service_worker": "background.js" }`
 - `"content_scripts"`:
   - `[{ "matches": ["<all_urls>"], "js": ["content.js"], "all_frames": true, "match_origin_as_fallback": true, "run_at": "document_idle" }, { "matches": ["https://www.netflix.com/*"], "js": ["netflix-bridge.js"], "world": "MAIN", "run_at": "document_idle" }]`
-- `"web_accessible_resources"`: Allows `sidepanel.html`, `sidepanel.js`, `styles.css`, `peerjs.min.js`, `permissions.html`, and `permissions.js` on `["<all_urls>"]`.
+- `"web_accessible_resources"`: Allows the drawer pages, bundled libraries, permissions pages, ringtone assets, and `assets/gifs/*.gif` on `["<all_urls>"]`.
 
 ## Message Types (`background.js`, `content.js`, `netflix-bridge.js`, `sidepanel.js`)
 
