@@ -12,12 +12,19 @@
   let queuedAudio = [];
   let sessionId = 0;
   let flushTimer = null;
+  let noAudioTimer = null;
   let hasBufferedSpeech = false;
+  let hasNotifiedAudioActive = false;
+  let hasNotifiedSessionBegin = false;
   let lastFinalAt = 0;
   let lastPartialText = '';
   let lastPartialAt = 0;
   let lastEmittedPartial = '';
   let lastPartialEmitAt = 0;
+  let lastTranslatedSource = '';
+  let lastTranslateAt = 0;
+  let partialTranslateInFlight = false;
+  let lastHearingStatusAt = 0;
   let ringtoneCtx = null;
   let ringtoneTimer = null;
   let ringtoneAudio = null;
@@ -186,17 +193,34 @@
       clearInterval(flushTimer);
       flushTimer = null;
     }
+    if (noAudioTimer) {
+      clearTimeout(noAudioTimer);
+      noAudioTimer = null;
+    }
     hasBufferedSpeech = false;
+    hasNotifiedAudioActive = false;
+    hasNotifiedSessionBegin = false;
     lastFinalAt = 0;
     lastPartialText = '';
     lastPartialAt = 0;
     lastEmittedPartial = '';
     lastPartialEmitAt = 0;
+    lastTranslatedSource = '';
+    lastTranslateAt = 0;
+    partialTranslateInFlight = false;
+    lastHearingStatusAt = 0;
   }
 
   function startFlushTimer(expectedSession) {
     clearFlushTimer();
     lastFinalAt = Date.now();
+    lastTranslateAt = Date.now();
+    noAudioTimer = setTimeout(() => {
+      noAudioTimer = null;
+      if (expectedSession === sessionId && !hasNotifiedAudioActive && socket && socket.readyState === WebSocket.OPEN) {
+        notify({ type: 'TRANSLATION_STATUS', status: 'no_audio' });
+      }
+    }, 3500);
     flushTimer = setInterval(() => {
       if (expectedSession !== sessionId || !socket || socket.readyState !== WebSocket.OPEN) {
         return;
@@ -262,6 +286,14 @@
     if (!base64 || !socket) return;
     if (active) {
       hasBufferedSpeech = true;
+      if (!hasNotifiedAudioActive) {
+        hasNotifiedAudioActive = true;
+        if (noAudioTimer) {
+          clearTimeout(noAudioTimer);
+          noAudioTimer = null;
+        }
+        notify({ type: 'TRANSLATION_STATUS', status: 'audio_active' });
+      }
     }
     if (socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ event: 'audio_input', audio: base64 }));
@@ -283,7 +315,7 @@
         messages: [
           {
             role: 'system',
-            content: 'Translate the subtitle into short, natural, casual Tagalog. Return only the translated text.',
+            content: 'Translate the following subtitle text into short, natural, casual Tagalog. Return only the Tagalog translation.',
           },
           {
             role: 'user',
@@ -308,6 +340,11 @@
   async function translateEnglishLine(line, expectedSession) {
     const text = String(line || '').trim();
     if (!text || expectedSession !== sessionId) return;
+    if (text === lastTranslatedSource && Date.now() - lastTranslateAt < 8000) {
+      return;
+    }
+    lastTranslatedSource = text;
+    lastTranslateAt = Date.now();
     if (config.targetLang === 'en') {
       notify({ type: 'TRANSLATION_CAPTION', text, original: text });
       return;
@@ -341,6 +378,13 @@
   function handleSTTEvent(event, expectedSession) {
     if (!event || expectedSession !== sessionId) return;
     const eventName = event.event || event.type;
+    if (eventName === 'session.begin') {
+      if (!hasNotifiedSessionBegin) {
+        hasNotifiedSessionBegin = true;
+        notify({ type: 'TRANSLATION_STATUS', status: 'session_begin' });
+      }
+      return;
+    }
     if (eventName === 'transcript.final' || eventName === 'final' || eventName === 'data') {
       const transcript = extractTranscriptText(event);
       hasBufferedSpeech = false;
@@ -359,12 +403,33 @@
         hasBufferedSpeech = true;
         lastPartialText = partial;
         lastPartialAt = Date.now();
+        const now = Date.now();
         if (config?.targetLang === 'en') {
-          const now = Date.now();
           if (partial !== lastEmittedPartial && now - lastPartialEmitAt >= 250) {
             lastEmittedPartial = partial;
             lastPartialEmitAt = now;
             notify({ type: 'TRANSLATION_CAPTION', text: partial, original: partial });
+          }
+        } else {
+          if (now - lastHearingStatusAt >= 900) {
+            lastHearingStatusAt = now;
+            notify({ type: 'TRANSLATION_STATUS', status: 'hearing', text: partial });
+          }
+          if (
+            !partialTranslateInFlight &&
+            partial.length >= 8 &&
+            partial !== lastTranslatedSource &&
+            now - lastTranslateAt >= 1800
+          ) {
+            partialTranslateInFlight = true;
+            translateEnglishLine(partial, expectedSession)
+              .catch((error) => {
+                console.error('[WatchTogether] Partial subtitle translation failed:', error);
+                notify({ type: 'TRANSLATION_ERROR', error: error.message || 'Subtitle translation failed.' });
+              })
+              .finally(() => {
+                partialTranslateInFlight = false;
+              });
           }
         }
       }
@@ -374,7 +439,7 @@
         event.error?.message ||
         event.detail ||
         event.data?.message ||
-        (event.code ? `Sarvam STT error (${event.code})` : 'Sarvam speech recognition error.');
+        (event.code ? `Sarvam STT error (${event.code})` : JSON.stringify(event).slice(0, 220));
       notify({ type: 'TRANSLATION_ERROR', error: errMsg });
     }
   }

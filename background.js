@@ -1,6 +1,7 @@
 /** WatchTogether Live MV3 service worker. */
 const OFFSCREEN_PATH = 'offscreen.html';
 const SARVAM_KEY = 'wt_sarvam_api_key';
+let activeTranslationTabId = null;
 const SESSION_KEYS = ['roomId', 'role', 'drawerOpen', 'sessionTabId', 'lastSharedUrl'];
 const STATE_QUERY_TIMEOUT_MS = 280;
 const STATE_MULTI_FRAME_GRACE_MS = 75;
@@ -502,6 +503,7 @@ async function startTranslation(message, sender) {
   };
   const result = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_START', config });
   if (!result?.ok) throw new Error(result?.error || 'Offscreen audio capture could not start.');
+  activeTranslationTabId = tab.id;
   return { ok: true };
 }
 
@@ -562,6 +564,7 @@ async function stopOffscreenRingtone() {
 }
 
 async function stopTranslation() {
+  activeTranslationTabId = null;
   if (chrome.offscreen?.hasDocument && (await chrome.offscreen.hasDocument())) {
     let res = null;
     try {
@@ -808,6 +811,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       });
     return true;
+  }
+
+  if (message.type === 'TRANSLATION_CAPTION' && typeof activeTranslationTabId === 'number') {
+    const captionText = typeof message.text === 'string' ? message.text.trim() : '';
+    if (captionText) {
+      chrome.tabs
+        .sendMessage(
+          activeTranslationTabId,
+          { type: 'RENDER_CAPTION', text: captionText, original: message.original },
+          { frameId: 0 }
+        )
+        .catch(() => {});
+    }
+    return false;
   }
 
   if (message.type === 'START_TRANSLATION') {

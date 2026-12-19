@@ -3890,6 +3890,18 @@
       }
       if (message.status === 'connected') {
         setTranslationStatus(listeningStatusText(), 'active');
+      } else if (message.status === 'no_audio') {
+        setTranslationStatus('Connected · waiting for tab audio…', 'active');
+      } else if (message.status === 'audio_active') {
+        setTranslationStatus(`Audio active · ${listeningStatusText()}`, 'active');
+      } else if (message.status === 'session_begin') {
+        setTranslationStatus(`Sarvam ready · ${listeningStatusText()}`, 'active');
+      } else if (message.status === 'hearing') {
+        const heard = typeof message.text === 'string' ? message.text.trim() : '';
+        const snippet = heard.length > 32 ? `${heard.slice(0, 32)}…` : heard;
+        if (snippet) {
+          setTranslationStatus(`Heard · ${snippet}`, 'active');
+        }
       } else if (message.status === 'disconnected') {
         const reasonSuffix = message.reason ? `: ${message.reason}` : '';
         setTranslationStatus(
