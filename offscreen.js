@@ -181,7 +181,7 @@
     const thisSession = sessionId;
     // Browser WebSocket cannot set arbitrary headers. Sarvam accepts the key as a
     // WebSocket subprotocol for browser clients.
-    socket = new WebSocket(makeSocketUrl(config.sourceLang), `api-subscription-key.${config.apiKey}`);
+    socket = new WebSocket(makeSocketUrl(config.sourceLang), [`api-subscription-key.${String(config.apiKey || '').trim()}`]);
     socket.onopen = () => {
       if (thisSession !== sessionId) return;
       notify({ type: 'TRANSLATION_STATUS', status: 'connected' });
@@ -221,18 +221,24 @@
       return;
     }
 
-    const response = await fetch(`${API_BASE}/v1/chat/completions`, {
+    const response = await fetch(`${API_BASE}/v2/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
+        'api-subscription-key': String(config.apiKey || '').trim(),
       },
       body: JSON.stringify({
-        model: 'sarvam-105b',
-        messages: [{
-          role: 'user',
-          content: `Translate this single English subtitle line into natural, casual Tagalog (Filipino). Keep it concise and return only the translated subtitle, without quotes or explanation.\n\n${text}`,
-        }],
+        model: 'gemma4',
+        messages: [
+          {
+            role: 'system',
+            content: 'Translate the subtitle into short, natural, casual Tagalog. Return only the translated text.',
+          },
+          {
+            role: 'user',
+            content: text,
+          },
+        ],
         temperature: 0.3,
         max_tokens: 96,
       }),

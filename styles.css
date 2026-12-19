@@ -745,6 +745,22 @@ body {
   outline-offset: 2px;
 }
 
+.translation-status {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.translation-status.is-active {
+  color: #86efac;
+}
+
+.translation-status.is-error {
+  color: #fca5a5;
+}
+
 /* Inputs & Buttons */
 .text-input {
   flex: 1;
