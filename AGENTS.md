@@ -80,7 +80,8 @@ Declared in `manifest.json`:
 - `PEER_LIST`: `{ type: 'PEER_LIST', peers }` — Host broadcasts updated participant names.
 - `SYSTEM`: `{ type: 'SYSTEM', text }` — Room join/leave system notifications.
 - `ROOM_CLOSED`: `{ type: 'ROOM_CLOSED' }` — Sent by Host when explicitly clicking Leave so Guests clear saved reconnect state instead of retrying.
-- `CHAT`: `{ type: 'CHAT', author, text, timestamp }` — Live room text chat messages.
+- `CHAT`: `{ type: 'CHAT', id, author, text, timestamp }` — Live room text chat messages.
+- `CHAT_SEEN`: `{ type: 'CHAT_SEEN', lastSeenId }` — Read receipt sent when chat is open and visible.
 - `SHARE_VIDEO` / `CHANGE_VIDEO`: `{ type: 'SHARE_VIDEO', url, title, currentTime, paused, hasVideo, senderName, timestamp }` — Shared media link card.
 - `EMOJI_REACTION` / `CAPTION` — Broadcasts live emoji reactions and translated captions.
 - `VIDEO_EVENT` / `SYNC_STATE`: `{ type: 'VIDEO_EVENT' | 'SYNC_STATE', action, currentTime, paused, playbackRate, senderName, timestamp }` — Peer playback & speed synchronization payloads.

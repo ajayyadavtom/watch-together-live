@@ -1147,6 +1147,17 @@ body {
   border-bottom-left-radius: 4px;
 }
 
+.chat-seen-label {
+  align-self: flex-end;
+  font-size: 10px;
+  line-height: 1.2;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-align: right;
+  padding: 1px 4px 0;
+  user-select: none;
+}
+
 /* Bottom Bar: Emoji Strip + Chat Composer */
 .chat-bottom-bar {
   display: flex;

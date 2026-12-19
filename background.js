@@ -355,7 +355,7 @@ async function ensureOffscreenDocument() {
   if (chrome.offscreen.hasDocument && (await chrome.offscreen.hasDocument())) return;
   await chrome.offscreen.createDocument({
     url: OFFSCREEN_PATH,
-    reasons: ['USER_MEDIA'],
+    reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
     justification: 'Capture the active tab audio for live speech translation and play it through to preserve movie audio.',
   });
 }

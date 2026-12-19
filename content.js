@@ -97,6 +97,7 @@
   let lastObservedHref = window.location.href;
   let lastNotifiedUrl = window.location.href;
   let navNotifyTimer = null;
+  let fullscreenResyncTimer = null;
 
   // Netflix bridge RPC tracking
   let netflixReqCounter = 0;
@@ -865,6 +866,14 @@
       attachToBestMedia();
       if (IS_TOP_FRAME) {
         maybeAutoMountGhostTab();
+        syncDrawerTopLayer();
+        if (
+          document.getElementById(EMOJI_LAYER_ID) ||
+          document.fullscreenElement ||
+          document.webkitFullscreenElement
+        ) {
+          ensureEmojiLayer();
+        }
       }
     }, 250);
   }
@@ -1053,12 +1062,36 @@
         top: 0;
         right: 0;
         bottom: 0;
+        left: auto;
         width: 0;
         height: 100%;
+        margin: 0;
+        padding: 0;
+        border: none;
+        background: transparent;
         overflow: visible;
+        display: block;
         z-index: 2147483646;
         pointer-events: none;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      }
+
+      #${DRAWER_HOST_ID}:popover-open {
+        position: fixed;
+        inset: 0 0 0 auto;
+        width: 0;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        border: none;
+        background: transparent;
+        overflow: visible;
+        display: block;
+      }
+
+      #${DRAWER_HOST_ID}::backdrop {
+        background: transparent;
+        pointer-events: none;
       }
 
       #${DRAWER_CONTAINER_ID} {
@@ -2005,13 +2038,74 @@
     }
   }
 
+  function getDrawerRootTarget() {
+    return document.documentElement || document.body;
+  }
+
+  function syncDrawerTopLayer({ forceRepromote = false } = {}) {
+    if (!IS_TOP_FRAME || !drawerHost || !document.contains(drawerHost)) {
+      return;
+    }
+
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    const needsTopLayer = Boolean(fsEl && fsEl !== document.documentElement);
+
+    // Keep drawerHost anchored on document.documentElement and promote it into
+    // the browser's Top Layer via popover="manual" so fullscreenchange and
+    // Netflix DOM re-renders never move or reload drawerIframe.
+    if (typeof drawerHost.showPopover === 'function') {
+      try {
+        if (needsTopLayer) {
+          if (drawerHost.getAttribute('popover') !== 'manual') {
+            drawerHost.setAttribute('popover', 'manual');
+          }
+          const isOpen = typeof drawerHost.matches === 'function' && drawerHost.matches(':popover-open');
+          if (forceRepromote && isOpen && typeof drawerHost.hidePopover === 'function') {
+            drawerHost.hidePopover();
+            drawerHost.showPopover();
+          } else if (!isOpen) {
+            drawerHost.showPopover();
+          }
+        } else {
+          if (
+            typeof drawerHost.matches === 'function' &&
+            drawerHost.matches(':popover-open') &&
+            typeof drawerHost.hidePopover === 'function'
+          ) {
+            drawerHost.hidePopover();
+          }
+          if (drawerHost.hasAttribute('popover')) {
+            drawerHost.removeAttribute('popover');
+          }
+        }
+        return;
+      } catch (_popoverErr) {
+        // Fall through to atomic moveBefore fallback below if popover fails.
+      }
+    }
+
+    const fallbackTarget =
+      fsEl && fsEl.tagName !== 'VIDEO' ? fsEl : getDrawerRootTarget();
+    if (
+      fallbackTarget &&
+      drawerHost.parentElement !== fallbackTarget &&
+      typeof fallbackTarget.moveBefore === 'function'
+    ) {
+      try {
+        fallbackTarget.moveBefore(drawerHost, null);
+      } catch (_moveErr) {
+        // Leave drawerHost in place rather than unloading the iframe via appendChild.
+      }
+    }
+  }
+
   function ensureDrawer() {
     if (!IS_TOP_FRAME) {
       return null;
     }
     ensureOverlayStyles();
-    const mountTarget = getFullscreenTarget();
-    if (!mountTarget) {
+    const rootTarget = getDrawerRootTarget();
+    if (!rootTarget) {
       return null;
     }
 
@@ -2107,13 +2201,14 @@
 
       drawerHost.appendChild(drawerContainer);
       drawerHost.appendChild(miniDock);
-      mountTarget.appendChild(drawerHost);
+      rootTarget.appendChild(drawerHost);
 
+      syncDrawerTopLayer({ forceRepromote: true });
       setDrawerCollapsed(isDrawerCollapsed, { persist: false });
       updateUnreadBadgeUI();
       updateDockRoomStateUI();
-    } else if (drawerHost.parentElement !== mountTarget) {
-      mountTarget.appendChild(drawerHost);
+    } else {
+      syncDrawerTopLayer();
       applyMiniDockPosition();
     }
 
@@ -2549,19 +2644,30 @@
     maybeAutoMountGhostTab();
     restoreSessionDrawerState();
 
-    function handleFullscreenChange() {
-      const fsTarget = getFullscreenTarget();
-      if (drawerHost && fsTarget && drawerHost.parentElement !== fsTarget) {
-        fsTarget.appendChild(drawerHost);
-        applyMiniDockPosition();
-      } else if (!drawerHost && (hasActiveSessionRoom || hasPageMediaForGhost() || !isDrawerCollapsed)) {
-        ensureDrawer();
+    function syncFullscreenOverlays({ forceRepromote = false } = {}) {
+      if (!drawerHost || !document.contains(drawerHost)) {
+        if (hasActiveSessionRoom || hasPageMediaForGhost() || !isDrawerCollapsed) {
+          ensureDrawer();
+        }
       } else {
+        syncDrawerTopLayer({ forceRepromote });
         applyMiniDockPosition();
       }
       ensureEmojiLayer();
       ensureCaptionBox(activeMedia);
       scheduleViewportReposition();
+    }
+
+    function handleFullscreenChange() {
+      syncFullscreenOverlays({ forceRepromote: true });
+      if (fullscreenResyncTimer) {
+        clearTimeout(fullscreenResyncTimer);
+      }
+      // Netflix often re-renders its fullscreen player wrapper right after fullscreenchange.
+      fullscreenResyncTimer = setTimeout(() => {
+        fullscreenResyncTimer = null;
+        syncFullscreenOverlays({ forceRepromote: true });
+      }, 180);
     }
 
     window.addEventListener('keydown', (event) => {

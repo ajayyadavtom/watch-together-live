@@ -122,7 +122,7 @@
   let isAutoSyncEnabled = true;
   let isRemoteNavigating = false;
   let remoteNavigationTimer = null;
-  let isDrawerCollapsed = false;
+  let isDrawerCollapsed = isEmbeddedInDrawer;
   let hasAutoCollapsedOnConnect = false;
   let parentReqCounter = 0;
   let lastSharedVideoUrl = '';
@@ -159,6 +159,15 @@
 
   /** @type {Map<string, HTMLAudioElement>} */
   const extraAudioEls = new Map();
+
+  // Chat Seen Receipts State
+  let latestSeenOutgoingIndex = -1;
+  let seenReceiptEl = null;
+  const outgoingMessageOrder = [];
+  /** @type {Map<string, HTMLElement>} */
+  const outgoingMessageRows = new Map();
+  /** @type {Map<string, { id: string, sourcePeerId: string }>} */
+  const pendingSeenBySender = new Map();
 
   function generateDefaultName() {
     const suffix = Math.floor(100 + Math.random() * 900);
@@ -386,13 +395,95 @@
     setTimeout(() => item.remove(), 4300);
   }
 
-  function appendChatMessage({ author, text, timestamp, isSelf }) {
+  function generateMessageId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function isChatOpenAndVisible() {
+    if (document.hidden) {
+      return false;
+    }
+    if (isEmbeddedInDrawer && isDrawerCollapsed) {
+      return false;
+    }
+    return true;
+  }
+
+  function sendChatSeenReceipt(conn, msgId) {
+    if (!conn || !conn.open || !msgId) {
+      return false;
+    }
+    try {
+      conn.send({
+        type: 'CHAT_SEEN',
+        lastSeenId: msgId,
+      });
+      return true;
+    } catch (err) {
+      console.warn('[WatchTogether] Failed sending CHAT_SEEN receipt:', err);
+      return false;
+    }
+  }
+
+  function flushPendingSeenReceipts() {
+    if (!isChatOpenAndVisible() || pendingSeenBySender.size === 0) {
+      return;
+    }
+    for (const [senderKey, pending] of pendingSeenBySender.entries()) {
+      const targetEntry = pending.sourcePeerId ? connections.get(pending.sourcePeerId) : null;
+      if (targetEntry && targetEntry.conn && targetEntry.conn.open) {
+        if (sendChatSeenReceipt(targetEntry.conn, pending.id)) {
+          pendingSeenBySender.delete(senderKey);
+        }
+      } else {
+        const openConns = getOpenConnections();
+        if (openConns.length > 0) {
+          broadcastToPeers({ type: 'CHAT_SEEN', lastSeenId: pending.id });
+          pendingSeenBySender.delete(senderKey);
+        }
+      }
+    }
+  }
+
+  function updateOutgoingSeenReceipt(lastSeenId) {
+    if (!lastSeenId) {
+      return;
+    }
+    const idx = outgoingMessageOrder.indexOf(lastSeenId);
+    const rowEl = outgoingMessageRows.get(lastSeenId);
+    if (idx === -1 || !rowEl || !document.contains(rowEl) || idx < latestSeenOutgoingIndex) {
+      return;
+    }
+    latestSeenOutgoingIndex = idx;
+
+    const wasNearBottom =
+      chatMessagesEl.scrollHeight - chatMessagesEl.scrollTop - chatMessagesEl.clientHeight <= 48;
+
+    if (!seenReceiptEl) {
+      seenReceiptEl = document.createElement('div');
+      seenReceiptEl.className = 'chat-seen-label';
+      seenReceiptEl.textContent = 'Seen';
+    }
+    rowEl.appendChild(seenReceiptEl);
+
+    if (wasNearBottom) {
+      chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    }
+  }
+
+  function appendChatMessage({ id = null, author, text, timestamp, isSelf }) {
     if (chatEmptyStateEl) {
       chatEmptyStateEl.classList.add('hidden');
     }
 
     const row = document.createElement('div');
     row.className = `chat-bubble-row ${isSelf ? 'is-self' : 'is-peer'}`;
+    if (id) {
+      row.dataset.messageId = id;
+    }
 
     const meta = document.createElement('div');
     meta.className = 'chat-meta';
@@ -413,6 +504,21 @@
 
     row.appendChild(meta);
     row.appendChild(bubble);
+
+    if (isSelf && id) {
+      outgoingMessageOrder.push(id);
+      outgoingMessageRows.set(id, row);
+      if (outgoingMessageOrder.length > 500) {
+        const droppedId = outgoingMessageOrder.shift();
+        if (droppedId) {
+          outgoingMessageRows.delete(droppedId);
+        }
+        if (latestSeenOutgoingIndex > 0) {
+          latestSeenOutgoingIndex -= 1;
+        }
+      }
+    }
+
     chatMessagesEl.appendChild(row);
     chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
   }
@@ -528,6 +634,7 @@
     }
     connections.clear();
     roomPeerNames = [];
+    pendingSeenBySender.clear();
 
     if (peer) {
       try {
@@ -1175,6 +1282,35 @@
     }
   }
 
+  function resumeCallMediaPlayback() {
+    if (!isCallActive) {
+      return;
+    }
+    if (localStream && localVideoEl) {
+      if (localVideoEl.srcObject !== localStream) {
+        localVideoEl.srcObject = localStream;
+      }
+      if (localVideoEl.paused) {
+        localVideoEl.play().catch(() => {});
+      }
+    }
+    const primaryEntry = primaryRemotePeerId ? mediaCalls.get(primaryRemotePeerId) : null;
+    if (primaryEntry && primaryEntry.remoteStream && remoteVideoEl) {
+      if (remoteVideoEl.srcObject !== primaryEntry.remoteStream) {
+        remoteVideoEl.srcObject = primaryEntry.remoteStream;
+      }
+      remoteVideoEl.muted = false;
+      if (remoteVideoEl.paused) {
+        remoteVideoEl.play().catch(() => {});
+      }
+    }
+    for (const audioEl of extraAudioEls.values()) {
+      if (audioEl && audioEl.srcObject && audioEl.paused) {
+        audioEl.play().catch(() => {});
+      }
+    }
+  }
+
   function removeExtraRemoteAudio(peerId) {
     const audioEl = extraAudioEls.get(peerId);
     if (!audioEl) {
@@ -1818,10 +1954,12 @@
       if (!text) {
         return;
       }
+      const msgId = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : null;
       const author = sanitizeName(data.author) || (entry ? entry.name : 'Peer');
       const timestamp = typeof data.timestamp === 'number' ? data.timestamp : Date.now();
 
       appendChatMessage({
+        id: msgId,
         author,
         text,
         timestamp,
@@ -1829,21 +1967,49 @@
       });
       postToParentDrawer({
         type: 'CHAT_RECEIVED',
+        id: msgId,
         author,
         text,
         timestamp,
       });
 
+      if (msgId) {
+        const senderKey = `${sourceConn.peer}|${author}`;
+        if (isChatOpenAndVisible() && sendChatSeenReceipt(sourceConn, msgId)) {
+          pendingSeenBySender.delete(senderKey);
+        } else {
+          pendingSeenBySender.set(senderKey, {
+            id: msgId,
+            sourcePeerId: sourceConn.peer,
+          });
+        }
+      }
+
       if (role === 'host') {
         broadcastToPeers(
           {
             type: 'CHAT',
+            id: msgId,
             author,
             text,
             timestamp,
           },
           sourceConn.peer
         );
+      }
+      return;
+    }
+
+    if (data.type === 'CHAT_SEEN') {
+      const lastSeenId =
+        typeof data.lastSeenId === 'string' && data.lastSeenId.trim() ? data.lastSeenId.trim() : '';
+      if (!lastSeenId) {
+        return;
+      }
+      if (outgoingMessageRows.has(lastSeenId)) {
+        updateOutgoingSeenReceipt(lastSeenId);
+      } else if (role === 'host') {
+        broadcastToPeers({ type: 'CHAT_SEEN', lastSeenId }, sourceConn.peer);
       }
       return;
     }
@@ -1956,6 +2122,7 @@
       });
 
       updatePeerCountUI();
+      flushPendingSeenReceipts();
 
       const videoState = await refreshTabVideoStatus();
       if (conn.open) {
@@ -2287,6 +2454,7 @@
           name: displayName,
         });
 
+        flushPendingSeenReceipts();
         refreshTabVideoStatus();
       });
 
@@ -2581,9 +2749,11 @@
       return;
     }
 
+    const id = generateMessageId();
     const timestamp = Date.now();
     const payload = {
       type: 'CHAT',
+      id,
       author: displayName,
       text,
       timestamp,
@@ -2591,6 +2761,7 @@
 
     broadcastToPeers(payload);
     appendChatMessage({
+      id,
       author: displayName,
       text,
       timestamp,
@@ -2877,6 +3048,10 @@
     if (data.type === 'DRAWER_STATE') {
       isDrawerCollapsed = Boolean(data.collapsed);
       notifyHostDockRoomState();
+      if (!isDrawerCollapsed) {
+        flushPendingSeenReceipts();
+        resumeCallMediaPlayback();
+      }
       return;
     }
     if (data.type === 'WT_LEAVE_ROOM') {
@@ -3005,11 +3180,19 @@
 
   window.addEventListener('focus', () => {
     refreshMediaPermissionsUI();
+    flushPendingSeenReceipts();
+    resumeCallMediaPlayback();
+  });
+
+  window.addEventListener('resize', () => {
+    resumeCallMediaPlayback();
   });
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       refreshMediaPermissionsUI();
+      flushPendingSeenReceipts();
+      resumeCallMediaPlayback();
     }
   });
 
