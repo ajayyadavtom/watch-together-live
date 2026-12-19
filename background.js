@@ -10,6 +10,7 @@ const NETFLIX_COMMAND_TIMEOUT_MS = 550;
 // Short-lived in-flight RPC collectors (held only for <= 550ms per request).
 const pendingStateQueries = new Map();
 const pendingCommandRequests = new Map();
+const incomingCallNotifications = new Map();
 
 function configureExtensionEnvironment() {
   if (chrome.storage?.session?.setAccessLevel) {
@@ -341,6 +342,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (closedTabId) => {
+  const notifId = `wt-incoming-call-${closedTabId}`;
+  if (incomingCallNotifications.has(notifId)) {
+    incomingCallNotifications.delete(notifId);
+    chrome.notifications?.clear(notifId).catch(() => {});
+  }
   try {
     const data = await chrome.storage.session.get(SESSION_KEYS);
     if (typeof data.sessionTabId === 'number' && data.sessionTabId === closedTabId) {
@@ -350,6 +356,96 @@ chrome.tabs.onRemoved.addListener(async (closedTabId) => {
     // Ignore session cleanup errors.
   }
 });
+
+function getNotificationIdForTab(tabId) {
+  return typeof tabId === 'number' ? `wt-incoming-call-${tabId}` : 'wt-incoming-call-global';
+}
+
+function showIncomingCallNotification(callerName, sender) {
+  if (!chrome.notifications?.create) {
+    return;
+  }
+  const tabId = sender?.tab?.id ?? null;
+  const windowId = sender?.tab?.windowId ?? null;
+  const notifId = getNotificationIdForTab(tabId);
+  const safeCaller = String(callerName || 'Peer').trim().slice(0, 64) || 'Peer';
+  incomingCallNotifications.set(notifId, { tabId, windowId });
+
+  chrome.notifications.create(notifId, {
+    type: 'basic',
+    iconUrl: chrome.runtime.getURL('store-logo-300.png'),
+    title: 'WatchTogether Live — Incoming Call',
+    message: `${safeCaller} is calling you`,
+    buttons: [{ title: 'Answer' }, { title: 'Decline' }],
+    requireInteraction: true,
+    priority: 2,
+  });
+}
+
+function clearIncomingCallNotification(sender) {
+  if (!chrome.notifications?.clear) {
+    return;
+  }
+  const tabId = sender?.tab?.id ?? null;
+  const notifId = getNotificationIdForTab(tabId);
+  incomingCallNotifications.delete(notifId);
+  chrome.notifications.clear(notifId).catch(() => {});
+}
+
+async function focusCallTabAndOpenDrawer(meta) {
+  if (!meta || typeof meta.tabId !== 'number') {
+    return;
+  }
+  try {
+    if (typeof meta.windowId === 'number') {
+      await chrome.windows.update(meta.windowId, { focused: true });
+    }
+    await chrome.tabs.update(meta.tabId, { active: true });
+    await chrome.tabs.sendMessage(meta.tabId, { type: 'OPEN_DRAWER' }, { frameId: 0 }).catch(() => {});
+  } catch (_err) {
+    // Ignore if the tab was closed.
+  }
+}
+
+if (chrome.notifications) {
+  chrome.notifications.onClicked.addListener(async (notifId) => {
+    const meta = incomingCallNotifications.get(notifId);
+    incomingCallNotifications.delete(notifId);
+    chrome.notifications.clear(notifId).catch(() => {});
+    await focusCallTabAndOpenDrawer(meta);
+  });
+
+  chrome.notifications.onButtonClicked.addListener(async (notifId, buttonIndex) => {
+    const meta = incomingCallNotifications.get(notifId);
+    incomingCallNotifications.delete(notifId);
+    chrome.notifications.clear(notifId).catch(() => {});
+
+    if (buttonIndex === 0) {
+      await focusCallTabAndOpenDrawer(meta);
+      if (meta && typeof meta.tabId === 'number') {
+        chrome.tabs
+          .sendMessage(meta.tabId, { type: 'WT_ANSWER_INCOMING_CALL' }, { frameId: 0 })
+          .catch(() => {});
+      }
+      chrome.runtime
+        .sendMessage({ type: 'WT_ANSWER_INCOMING_CALL', tabId: meta?.tabId ?? null })
+        .catch(() => {});
+    } else if (buttonIndex === 1) {
+      if (meta && typeof meta.tabId === 'number') {
+        chrome.tabs
+          .sendMessage(meta.tabId, { type: 'WT_DECLINE_INCOMING_CALL' }, { frameId: 0 })
+          .catch(() => {});
+      }
+      chrome.runtime
+        .sendMessage({ type: 'WT_DECLINE_INCOMING_CALL', tabId: meta?.tabId ?? null })
+        .catch(() => {});
+    }
+  });
+
+  chrome.notifications.onClosed.addListener((notifId) => {
+    incomingCallNotifications.delete(notifId);
+  });
+}
 
 async function ensureOffscreenDocument() {
   if (chrome.offscreen.hasDocument && (await chrome.offscreen.hasDocument())) return;
@@ -413,6 +509,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
 
   if (message.type === 'PING_BACKGROUND') {
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'INCOMING_CALL_NOTIFY') {
+    showIncomingCallNotification(message.callerName, sender);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'INCOMING_CALL_CLEAR') {
+    clearIncomingCallNotification(sender);
     sendResponse({ ok: true });
     return false;
   }

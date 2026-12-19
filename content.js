@@ -56,6 +56,7 @@
   const DOCK_LEAVE_BTN_ID = 'wt-dock-leave-btn';
   const DOCK_TOOLTIP_ID = 'wt-dock-tooltip';
   const UNREAD_BADGE_ID = 'wt-unread-badge';
+  const INCOMING_CALL_TOAST_ID = 'wt-incoming-call-toast';
   const GHOST_TOP_STORAGE_KEY = 'wt_ghost_top_ratio';
   const NETFLIX_CONTENT_SOURCE = 'wt-content-netflix';
   const NETFLIX_BRIDGE_SOURCE = 'wt-netflix-bridge';
@@ -82,6 +83,10 @@
   let dockLeaveBtn = null;
   let dockTooltipEl = null;
   let unreadBadgeEl = null;
+  let incomingCallToastEl = null;
+  let activeIncomingCallerName = '';
+  let hostRingtoneCtx = null;
+  let hostRingtoneTimer = null;
   let isDrawerCollapsed = true;
   let unreadCount = 0;
   let myTabId = null;
@@ -1364,6 +1369,125 @@
         display: none;
         animation: none;
       }
+
+      @keyframes wtCallRingPulse {
+        0%,
+        100% {
+          box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55);
+        }
+        50% {
+          box-shadow: 0 0 0 7px rgba(34, 197, 94, 0);
+        }
+      }
+
+      #${INCOMING_CALL_TOAST_ID} {
+        all: initial;
+        position: fixed;
+        top: 16px;
+        right: 58px;
+        z-index: 2147483647;
+        width: 264px;
+        max-width: calc(100vw - 74px);
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(15, 19, 28, 0.94);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(34, 197, 94, 0.45);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+        color: #f1f5f9;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        pointer-events: auto;
+        box-sizing: border-box;
+      }
+
+      #${INCOMING_CALL_TOAST_ID}.wt-toast-hidden {
+        display: none;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-top {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: rgba(34, 197, 94, 0.2);
+        border: 1px solid rgba(34, 197, 94, 0.55);
+        color: #4ade80;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        animation: wtCallRingPulse 1.5s ease-in-out infinite;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-copy {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        flex: 1;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #ffffff;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        line-height: 1.25;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        line-height: 1.25;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 7px;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-btn {
+        all: unset;
+        height: 28px;
+        border-radius: 8px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        font-size: 11.5px;
+        font-weight: 600;
+        text-align: center;
+        cursor: pointer;
+        transition: filter 0.15s ease, transform 0.1s ease;
+        box-sizing: border-box;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-btn:hover {
+        filter: brightness(1.08);
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-btn:active {
+        transform: scale(0.97);
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-answer {
+        background: #22c55e;
+        color: #052e16;
+      }
+
+      #${INCOMING_CALL_TOAST_ID} .wt-call-toast-decline {
+        background: rgba(239, 68, 68, 0.22);
+        border: 1px solid rgba(239, 68, 68, 0.45);
+        color: #fecaca;
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -1696,6 +1820,9 @@
         }
         applyMiniDockPosition();
         updateUnreadBadgeUI();
+        if (activeIncomingCallerName) {
+          renderIncomingCallToast(activeIncomingCallerName);
+        }
       } else {
         unreadCount = 0;
         drawerContainer.classList.remove('wt-drawer-collapsed');
@@ -1711,6 +1838,7 @@
           dockChatBtn.title = 'Hide chat drawer (Alt+W)';
         }
         updateUnreadBadgeUI();
+        hideIncomingCallToast({ keepCallerState: true });
       }
     }
     if (persist && changed) {
@@ -1721,6 +1849,194 @@
       type: 'DRAWER_STATE',
       collapsed: isDrawerCollapsed,
     });
+  }
+
+  function stopHostRingtone() {
+    if (hostRingtoneTimer) {
+      clearInterval(hostRingtoneTimer);
+      hostRingtoneTimer = null;
+    }
+    if (hostRingtoneCtx) {
+      try {
+        hostRingtoneCtx.close().catch(() => {});
+      } catch (_err) {
+        // Ignore close errors.
+      }
+      hostRingtoneCtx = null;
+    }
+  }
+
+  function playHostRingtonePulse(ctx) {
+    if (!ctx || ctx.state !== 'running') {
+      return;
+    }
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 523.25, start: 0, dur: 0.16 },
+      { freq: 659.25, start: 0.2, dur: 0.2 },
+    ];
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.07, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    }
+  }
+
+  function startHostRingtone() {
+    if (hostRingtoneTimer) {
+      return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      return;
+    }
+    try {
+      hostRingtoneCtx = new AudioCtx();
+      hostRingtoneCtx
+        .resume()
+        .then(() => {
+          if (!hostRingtoneCtx || !activeIncomingCallerName) {
+            return;
+          }
+          playHostRingtonePulse(hostRingtoneCtx);
+        })
+        .catch(() => {});
+      hostRingtoneTimer = setInterval(() => {
+        if (!activeIncomingCallerName) {
+          stopHostRingtone();
+          return;
+        }
+        if (hostRingtoneCtx && hostRingtoneCtx.state === 'suspended') {
+          hostRingtoneCtx.resume().catch(() => {});
+        }
+        playHostRingtonePulse(hostRingtoneCtx);
+      }, 2500);
+    } catch (_err) {
+      stopHostRingtone();
+    }
+  }
+
+  function buildPhoneSvg() {
+    const svg = createSvgElement('svg', {
+      viewBox: '0 0 24 24',
+      width: '14',
+      height: '14',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(
+      createSvgElement('path', {
+        d: 'M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z',
+      })
+    );
+    return svg;
+  }
+
+  function renderIncomingCallToast(callerName) {
+    if (!IS_TOP_FRAME) {
+      return;
+    }
+    if (!drawerHost || !document.contains(drawerHost)) {
+      ensureDrawer();
+    }
+    if (!drawerHost) {
+      return;
+    }
+    ensureOverlayStyles();
+
+    if (!incomingCallToastEl || !drawerHost.contains(incomingCallToastEl)) {
+      removeStaleElementsById(INCOMING_CALL_TOAST_ID, null);
+      incomingCallToastEl = document.createElement('div');
+      incomingCallToastEl.id = INCOMING_CALL_TOAST_ID;
+      incomingCallToastEl.setAttribute('role', 'alert');
+      incomingCallToastEl.setAttribute('aria-live', 'assertive');
+
+      const topRow = document.createElement('div');
+      topRow.className = 'wt-call-toast-top';
+
+      const iconWrap = document.createElement('div');
+      iconWrap.className = 'wt-call-toast-icon';
+      iconWrap.appendChild(buildPhoneSvg());
+
+      const copyWrap = document.createElement('div');
+      copyWrap.className = 'wt-call-toast-copy';
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'wt-call-toast-title';
+
+      const subEl = document.createElement('div');
+      subEl.className = 'wt-call-toast-sub';
+      subEl.textContent = 'is calling you...';
+
+      copyWrap.appendChild(titleEl);
+      copyWrap.appendChild(subEl);
+      topRow.appendChild(iconWrap);
+      topRow.appendChild(copyWrap);
+
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'wt-call-toast-actions';
+
+      const answerBtn = document.createElement('button');
+      answerBtn.type = 'button';
+      answerBtn.className = 'wt-call-toast-btn wt-call-toast-answer';
+      answerBtn.textContent = 'Answer';
+      answerBtn.addEventListener('click', () => {
+        hideIncomingCallToast();
+        setDrawerCollapsed(false, { persist: true });
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          type: 'WT_ANSWER_INCOMING_CALL',
+        });
+      });
+
+      const declineBtn = document.createElement('button');
+      declineBtn.type = 'button';
+      declineBtn.className = 'wt-call-toast-btn wt-call-toast-decline';
+      declineBtn.textContent = 'Decline';
+      declineBtn.addEventListener('click', () => {
+        hideIncomingCallToast();
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          type: 'WT_DECLINE_INCOMING_CALL',
+        });
+      });
+
+      actionsRow.appendChild(answerBtn);
+      actionsRow.appendChild(declineBtn);
+
+      incomingCallToastEl.appendChild(topRow);
+      incomingCallToastEl.appendChild(actionsRow);
+      drawerHost.appendChild(incomingCallToastEl);
+    }
+
+    const titleNode = incomingCallToastEl.querySelector('.wt-call-toast-title');
+    if (titleNode) {
+      titleNode.textContent = callerName || 'Peer';
+    }
+    incomingCallToastEl.classList.remove('wt-toast-hidden');
+    syncDrawerTopLayer();
+  }
+
+  function hideIncomingCallToast({ keepCallerState = false } = {}) {
+    if (!keepCallerState) {
+      activeIncomingCallerName = '';
+      stopHostRingtone();
+    }
+    if (incomingCallToastEl) {
+      incomingCallToastEl.classList.add('wt-toast-hidden');
+    }
   }
 
   function createSvgElement(tag, attrs = {}) {
@@ -2424,6 +2740,25 @@
       return;
     }
 
+    if (data.type === 'INCOMING_CALL_NOTIFY') {
+      activeIncomingCallerName =
+        typeof data.callerName === 'string' && data.callerName.trim()
+          ? data.callerName.trim()
+          : 'Peer';
+      if (isDrawerCollapsed) {
+        renderIncomingCallToast(activeIncomingCallerName);
+      }
+      if (data.needsHostRingtone) {
+        startHostRingtone();
+      }
+      return;
+    }
+
+    if (data.type === 'INCOMING_CALL_CLEAR') {
+      hideIncomingCallToast();
+      return;
+    }
+
     if (data.type === 'GET_VIDEO_STATE' && data.requestId) {
       getVideoStateResponse().then((response) => {
         postMessageToIframe({
@@ -2545,6 +2880,27 @@
 
     if (message.type === 'CLEAR_CAPTION') {
       setCaptionText('', '');
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'WT_ANSWER_INCOMING_CALL') {
+      hideIncomingCallToast();
+      setDrawerCollapsed(false, { persist: true });
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'WT_ANSWER_INCOMING_CALL',
+      });
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'WT_DECLINE_INCOMING_CALL') {
+      hideIncomingCallToast();
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'WT_DECLINE_INCOMING_CALL',
+      });
       sendResponse({ ok: true });
       return false;
     }

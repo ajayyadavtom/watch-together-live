@@ -147,6 +147,8 @@
   let pendingIncomingCall = null;
   let pendingIncomingPeerName = 'Peer';
   let primaryRemotePeerId = null;
+  let ringtoneCtx = null;
+  let ringtoneTimer = null;
 
   /** @type {Map<string, { conn: any, name: string, announced: boolean }>} */
   const connections = new Map();
@@ -1255,15 +1257,127 @@
     updateRemotePreviewUI();
   }
 
+  function stopRingtone() {
+    if (ringtoneTimer) {
+      clearInterval(ringtoneTimer);
+      ringtoneTimer = null;
+    }
+    if (ringtoneCtx) {
+      try {
+        ringtoneCtx.close().catch(() => {});
+      } catch (_err) {
+        // Ignore close errors.
+      }
+      ringtoneCtx = null;
+    }
+  }
+
+  function playRingtonePulse(ctx) {
+    if (!ctx || ctx.state !== 'running') {
+      return;
+    }
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 523.25, start: 0, dur: 0.16 },
+      { freq: 659.25, start: 0.2, dur: 0.2 },
+    ];
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.075, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    }
+  }
+
+  function startRingtone(callerName) {
+    stopRingtone();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      postToParentDrawer({
+        type: 'INCOMING_CALL_NOTIFY',
+        callerName,
+        needsHostRingtone: true,
+      });
+      return;
+    }
+
+    try {
+      const ctx = new AudioCtx();
+      ringtoneCtx = ctx;
+      ctx
+        .resume()
+        .then(() => {
+          if (ringtoneCtx !== ctx || !pendingIncomingCall) {
+            return;
+          }
+          if (ctx.state === 'running') {
+            playRingtonePulse(ctx);
+          } else {
+            postToParentDrawer({
+              type: 'INCOMING_CALL_NOTIFY',
+              callerName,
+              needsHostRingtone: true,
+            });
+          }
+        })
+        .catch(() => {
+          if (pendingIncomingCall) {
+            postToParentDrawer({
+              type: 'INCOMING_CALL_NOTIFY',
+              callerName,
+              needsHostRingtone: true,
+            });
+          }
+        });
+
+      ringtoneTimer = setInterval(() => {
+        if (!pendingIncomingCall || ringtoneCtx !== ctx) {
+          stopRingtone();
+          return;
+        }
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        playRingtonePulse(ctx);
+      }, 2500);
+    } catch (_err) {
+      stopRingtone();
+      postToParentDrawer({
+        type: 'INCOMING_CALL_NOTIFY',
+        callerName,
+        needsHostRingtone: true,
+      });
+    }
+  }
+
   function showIncomingCallUI(callerName) {
     incomingCallTextEl.textContent = `${callerName} is calling...`;
     incomingCallBarEl.classList.remove('hidden');
     updateCallControlsUI();
+    postToParentDrawer({
+      type: 'INCOMING_CALL_NOTIFY',
+      callerName,
+      needsHostRingtone: false,
+    });
+    startRingtone(callerName);
+    if (document.hidden || !isEmbeddedInDrawer) {
+      chrome.runtime.sendMessage({ type: 'INCOMING_CALL_NOTIFY', callerName }).catch(() => {});
+    }
   }
 
   function clearIncomingCallUI() {
+    stopRingtone();
     incomingCallBarEl.classList.add('hidden');
     incomingCallTextEl.textContent = 'Incoming call...';
+    postToParentDrawer({ type: 'INCOMING_CALL_CLEAR' });
+    chrome.runtime.sendMessage({ type: 'INCOMING_CALL_CLEAR' }).catch(() => {});
   }
 
   function attachExtraRemoteAudio(peerId, stream) {
@@ -3058,6 +3172,14 @@
       leaveRoom();
       return;
     }
+    if (data.type === 'WT_ANSWER_INCOMING_CALL') {
+      answerIncomingCall();
+      return;
+    }
+    if (data.type === 'WT_DECLINE_INCOMING_CALL') {
+      declineIncomingCall();
+      return;
+    }
     if (data.type === 'FOCUS_ROOM_LOBBY') {
       setToolsExpanded(true);
       if (!currentRoomId && roomIdInput) {
@@ -3097,6 +3219,21 @@
 
     if (message.type === 'MEDIA_PERMISSIONS_UPDATED') {
       refreshMediaPermissionsUI();
+      return false;
+    }
+
+    if (message.type === 'WT_ANSWER_INCOMING_CALL' || message.type === 'WT_DECLINE_INCOMING_CALL') {
+      if (typeof message.tabId === 'number') {
+        const expectedTabId = isEmbeddedInDrawer ? hostTabId : activeTabId;
+        if (typeof expectedTabId === 'number' && message.tabId !== expectedTabId) {
+          return false;
+        }
+      }
+      if (message.type === 'WT_ANSWER_INCOMING_CALL') {
+        answerIncomingCall();
+      } else {
+        declineIncomingCall();
+      }
       return false;
     }
 
@@ -3193,6 +3330,16 @@
       refreshMediaPermissionsUI();
       flushPendingSeenReceipts();
       resumeCallMediaPlayback();
+      if (pendingIncomingCall) {
+        chrome.runtime.sendMessage({ type: 'INCOMING_CALL_CLEAR' }).catch(() => {});
+      }
+    } else if (pendingIncomingCall) {
+      chrome.runtime
+        .sendMessage({
+          type: 'INCOMING_CALL_NOTIFY',
+          callerName: pendingIncomingPeerName,
+        })
+        .catch(() => {});
     }
   });
 

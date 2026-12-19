@@ -8,6 +8,7 @@
     "tabs",
     "tabCapture",
     "offscreen",
+    "notifications",
     "storage",
     "scripting"
   ],
