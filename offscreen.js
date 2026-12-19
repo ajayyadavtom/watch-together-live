@@ -3,9 +3,12 @@
   const API_BASE = 'https://api.sarvam.ai';
   const WS_BASE = 'wss://api.sarvam.ai';
   let stream = null;
+  let streamPumpAudio = null;
   let audioContext = null;
   let sourceNode = null;
   let workletNode = null;
+  let scriptNode = null;
+  let workletFallbackTimer = null;
   let socket = null;
   let config = null;
   let isStarting = false;
@@ -16,6 +19,8 @@
   let hasBufferedSpeech = false;
   let hasNotifiedAudioActive = false;
   let hasNotifiedSessionBegin = false;
+  let receivedChunkCount = 0;
+  let maxObservedRms = 0;
   let lastFinalAt = 0;
   let lastPartialText = '';
   let lastPartialAt = 0;
@@ -188,18 +193,12 @@
     return `${WS_BASE}/speech-to-text-realtime/ws?${params.toString()}`;
   }
 
-  function clearFlushTimer() {
-    if (flushTimer) {
-      clearInterval(flushTimer);
-      flushTimer = null;
-    }
-    if (noAudioTimer) {
-      clearTimeout(noAudioTimer);
-      noAudioTimer = null;
-    }
+  function resetSessionTelemetry() {
     hasBufferedSpeech = false;
     hasNotifiedAudioActive = false;
     hasNotifiedSessionBegin = false;
+    receivedChunkCount = 0;
+    maxObservedRms = 0;
     lastFinalAt = 0;
     lastPartialText = '';
     lastPartialAt = 0;
@@ -211,6 +210,17 @@
     lastHearingStatusAt = 0;
   }
 
+  function clearFlushTimer() {
+    if (flushTimer) {
+      clearInterval(flushTimer);
+      flushTimer = null;
+    }
+    if (noAudioTimer) {
+      clearTimeout(noAudioTimer);
+      noAudioTimer = null;
+    }
+  }
+
   function startFlushTimer(expectedSession) {
     clearFlushTimer();
     lastFinalAt = Date.now();
@@ -218,7 +228,19 @@
     noAudioTimer = setTimeout(() => {
       noAudioTimer = null;
       if (expectedSession === sessionId && !hasNotifiedAudioActive && socket && socket.readyState === WebSocket.OPEN) {
-        notify({ type: 'TRANSLATION_STATUS', status: 'no_audio' });
+        const track = stream?.getAudioTracks?.()[0];
+        const reason =
+          receivedChunkCount === 0
+            ? 'audio_pipeline_stalled'
+            : track?.muted || track?.enabled === false
+              ? 'track_muted'
+              : 'silent_frames';
+        notify({
+          type: 'TRANSLATION_STATUS',
+          status: 'no_audio',
+          reason,
+          chunks: receivedChunkCount,
+        });
       }
     }, 3500);
     flushTimer = setInterval(() => {
@@ -257,7 +279,7 @@
     socket.onopen = () => {
       if (thisSession !== sessionId) return;
       startFlushTimer(thisSession);
-      notify({ type: 'TRANSLATION_STATUS', status: 'connected' });
+      notify({ type: 'TRANSLATION_STATUS', status: hasNotifiedAudioActive ? 'audio_active' : 'connected' });
       for (const audio of queuedAudio.splice(0)) sendAudio(audio);
     };
     socket.onmessage = (event) => {
@@ -284,7 +306,9 @@
 
   function sendAudio(base64, active = true) {
     if (!base64 || !socket) return;
+    receivedChunkCount += 1;
     if (active) {
+      maxObservedRms = Math.max(maxObservedRms, 1);
       hasBufferedSpeech = true;
       if (!hasNotifiedAudioActive) {
         hasNotifiedAudioActive = true;
@@ -444,11 +468,93 @@
     }
   }
 
+  function encodePcm16Base64(samples) {
+    const pcm = new Int16Array(samples);
+    const bytes = new Uint8Array(pcm.buffer);
+    let binary = '';
+    const step = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + step, bytes.length)));
+    }
+    return btoa(binary);
+  }
+
+  function attachScriptProcessorFallback(expectedSession) {
+    if (
+      expectedSession !== sessionId ||
+      !audioContext ||
+      !sourceNode ||
+      typeof audioContext.createScriptProcessor !== 'function'
+    ) {
+      return;
+    }
+    if (workletNode) {
+      try {
+        workletNode.port.onmessage = null;
+        sourceNode.disconnect(workletNode);
+        workletNode.disconnect();
+      } catch (_err) {}
+      workletNode = null;
+    }
+
+    const ratio = (audioContext.sampleRate || 48000) / 16000;
+    let sourceFrames = 0;
+    let bucketSum = 0;
+    let bucketCount = 0;
+    let chunkPeak = 0;
+    let pcmChunk = [];
+    const chunkSamples = 1600;
+
+    scriptNode = audioContext.createScriptProcessor(4096, 2, 2);
+    scriptNode.onaudioprocess = (audioEvent) => {
+      if (expectedSession !== sessionId) return;
+      const inputBuffer = audioEvent.inputBuffer;
+      const outputBuffer = audioEvent.outputBuffer;
+      const chCount = inputBuffer.numberOfChannels || 1;
+      const frames = inputBuffer.length;
+
+      for (let c = 0; c < outputBuffer.numberOfChannels; c += 1) {
+        const srcData = inputBuffer.getChannelData(Math.min(c, chCount - 1));
+        outputBuffer.getChannelData(c).set(srcData);
+      }
+
+      for (let frame = 0; frame < frames; frame += 1) {
+        let mono = 0;
+        for (let c = 0; c < chCount; c += 1) {
+          mono += inputBuffer.getChannelData(c)[frame] || 0;
+        }
+        mono /= chCount;
+        const absMono = Math.abs(mono);
+        if (absMono > chunkPeak) chunkPeak = absMono;
+        bucketSum += mono;
+        bucketCount += 1;
+        sourceFrames += 1;
+        if (sourceFrames + 1e-6 >= ratio) {
+          const avg = bucketSum / bucketCount;
+          const clamped = Math.max(-1, Math.min(1, avg));
+          pcmChunk.push(clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff));
+          sourceFrames -= ratio;
+          bucketSum = 0;
+          bucketCount = 0;
+          if (pcmChunk.length >= chunkSamples) {
+            sendAudio(encodePcm16Base64(pcmChunk), chunkPeak > 0.0003);
+            pcmChunk = [];
+            chunkPeak = 0;
+          }
+        }
+      }
+    };
+
+    sourceNode.connect(scriptNode);
+    scriptNode.connect(audioContext.destination);
+  }
+
   async function startCapture(newConfig) {
     if (isStarting) return { ok: false, error: 'Translation is starting already.' };
     isStarting = true;
     try {
       await stopCapture();
+      resetSessionTelemetry();
       config = {
         streamId: newConfig.streamId,
         apiKey: newConfig.apiKey,
@@ -466,22 +572,56 @@
         },
         video: false,
       });
-      audioContext = new AudioContext({ sampleRate: 48000 });
-      await audioContext.audioWorklet.addModule('pcm-processor.js');
+
+      // Keep Chromium's MediaStream pipeline actively pumping frames (fixes WebAudio
+      // zero-sample captures on tabCapture streams while keeping output un-echoed).
+      try {
+        streamPumpAudio = new Audio();
+        streamPumpAudio.srcObject = stream;
+        streamPumpAudio.muted = true;
+        streamPumpAudio.play().catch(() => {});
+      } catch (_pumpErr) {
+        streamPumpAudio = null;
+      }
+
+      // Use the system/device sample rate instead of forcing 48 kHz; forcing 48 kHz on
+      // 44.1 kHz hardware can yield silent frames in Chromium tabCapture.
+      audioContext = new AudioContext();
       sourceNode = audioContext.createMediaStreamSource(stream);
-      workletNode = new AudioWorkletNode(audioContext, 'pcm-processor', {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-      });
-      workletNode.port.onmessage = (event) => {
-        if (event.data?.type === 'PCM_CHUNK') sendAudio(event.data.data, event.data.active !== false);
-      };
-      sourceNode.connect(workletNode);
-      // Keep the captured tab's audio audible after tabCapture redirects it.
-      workletNode.connect(audioContext.destination);
-      await audioContext.resume();
       sessionId += 1;
+      const expectedSession = sessionId;
+
+      if (audioContext.audioWorklet && typeof AudioWorkletNode === 'function') {
+        try {
+          await audioContext.audioWorklet.addModule('pcm-processor.js');
+          workletNode = new AudioWorkletNode(audioContext, 'pcm-processor', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+          workletNode.port.onmessage = (event) => {
+            if (event.data?.type === 'PCM_CHUNK') sendAudio(event.data.data, event.data.active !== false);
+          };
+          sourceNode.connect(workletNode);
+          // Keep the captured tab's audio audible after tabCapture redirects it.
+          workletNode.connect(audioContext.destination);
+
+          workletFallbackTimer = setTimeout(() => {
+            workletFallbackTimer = null;
+            if (expectedSession === sessionId && receivedChunkCount === 0) {
+              attachScriptProcessorFallback(expectedSession);
+            }
+          }, 1200);
+        } catch (_workletErr) {
+          attachScriptProcessorFallback(expectedSession);
+        }
+      } else {
+        attachScriptProcessorFallback(expectedSession);
+      }
+
+      if (audioContext.state === 'suspended') {
+        await audioContext.resume();
+      }
       openSocket();
       notify({ type: 'TRANSLATION_STATUS', status: 'starting' });
       return { ok: true };
@@ -496,6 +636,11 @@
   async function stopCapture() {
     sessionId += 1;
     clearFlushTimer();
+    resetSessionTelemetry();
+    if (workletFallbackTimer) {
+      clearTimeout(workletFallbackTimer);
+      workletFallbackTimer = null;
+    }
     queuedAudio = [];
     if (socket) {
       try {
@@ -509,9 +654,21 @@
       workletNode.disconnect();
       workletNode = null;
     }
+    if (scriptNode) {
+      scriptNode.onaudioprocess = null;
+      scriptNode.disconnect();
+      scriptNode = null;
+    }
     if (sourceNode) {
       sourceNode.disconnect();
       sourceNode = null;
+    }
+    if (streamPumpAudio) {
+      try {
+        streamPumpAudio.pause();
+        streamPumpAudio.srcObject = null;
+      } catch (_err) {}
+      streamPumpAudio = null;
     }
     if (stream) {
       stream.getTracks().forEach((track) => track.stop());

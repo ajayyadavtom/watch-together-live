@@ -3891,7 +3891,13 @@
       if (message.status === 'connected') {
         setTranslationStatus(listeningStatusText(), 'active');
       } else if (message.status === 'no_audio') {
-        setTranslationStatus('Connected · waiting for tab audio…', 'active');
+        const hint =
+          message.reason === 'track_muted'
+            ? 'Tab audio muted — unmute video/tab.'
+            : message.reason === 'silent_frames'
+              ? 'Tab audio is silent — play/unmute video.'
+              : 'Connected · waiting for tab audio…';
+        setTranslationStatus(hint, 'active');
       } else if (message.status === 'audio_active') {
         setTranslationStatus(`Audio active · ${listeningStatusText()}`, 'active');
       } else if (message.status === 'session_begin') {

@@ -21,7 +21,7 @@ class PCMProcessor extends AudioWorkletProcessor {
     for (let offset = 0; offset < bytes.length; offset += step) {
       binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + step, bytes.length)));
     }
-    const active = this.chunkPeak > 0.0025;
+    const active = this.chunkPeak > 0.0003;
     this.port.postMessage({ type: 'PCM_CHUNK', data: btoa(binary), active });
     this.pcmChunk = [];
     this.chunkPeak = 0;
