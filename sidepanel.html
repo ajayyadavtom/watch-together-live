@@ -455,8 +455,22 @@
             <button class="emoji-btn" type="button" data-emoji="🍿" title="React 🍿">🍿</button>
           </div>
 
-          <div id="gif-keyboard-hint" class="gif-keyboard-hint hidden" role="note">
-            <span>Choose a GIF from your device’s built-in keyboard, then insert or paste it into chat.</span>
+          <div id="gif-picker-panel" class="gif-picker-panel hidden" role="group" aria-label="Baahubali GIFs">
+            <button class="gif-option" type="button" data-gif-id="baahubali-praying" aria-label="Send praying Baahubali GIF">
+              <img src="assets/gifs/baahubali-praying.gif" alt="Praying Baahubali" loading="lazy" />
+            </button>
+            <button class="gif-option" type="button" data-gif-id="baahubali-shy" aria-label="Send shy Baahubali GIF">
+              <img src="assets/gifs/baahubali-shy.gif" alt="Shy Baahubali" loading="lazy" />
+            </button>
+            <button class="gif-option" type="button" data-gif-id="baahubali-surprised" aria-label="Send surprised Baahubali GIF">
+              <img src="assets/gifs/baahubali-surprised.gif" alt="Surprised Baahubali" loading="lazy" />
+            </button>
+            <button class="gif-option" type="button" data-gif-id="baahubali-celebration" aria-label="Send Baahubali celebration GIF">
+              <img src="assets/gifs/baahubali-celebration.gif" alt="Baahubali celebration" loading="lazy" />
+            </button>
+            <button class="gif-option" type="button" data-gif-id="baahubali-smile" aria-label="Send smiling Baahubali GIF">
+              <img src="assets/gifs/baahubali-smile.gif" alt="Smiling Baahubali" loading="lazy" />
+            </button>
           </div>
 
           <form id="chat-form" class="chat-composer" novalidate>
@@ -464,9 +478,9 @@
               id="gif-picker-btn"
               class="btn btn-secondary btn-xxs gif-picker-btn"
               type="button"
-              title="Use a GIF from your device’s keyboard"
+              title="Choose a Baahubali GIF"
               aria-expanded="false"
-              aria-controls="gif-keyboard-hint"
+              aria-controls="gif-picker-panel"
               disabled
             >
               GIF

@@ -9,7 +9,13 @@
   const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
   const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync';
   const STORAGE_KEY_CHAT_SOUND_MUTED = 'wt_chat_sound_muted';
-  const MAX_GIF_FILE_BYTES = 2.5 * 1024 * 1024;
+  const CURATED_GIFS = Object.freeze({
+    'baahubali-praying': { file: 'baahubali-praying.gif', alt: 'Praying Baahubali' },
+    'baahubali-shy': { file: 'baahubali-shy.gif', alt: 'Shy Baahubali' },
+    'baahubali-surprised': { file: 'baahubali-surprised.gif', alt: 'Surprised Baahubali' },
+    'baahubali-celebration': { file: 'baahubali-celebration.gif', alt: 'Baahubali celebration' },
+    'baahubali-smile': { file: 'baahubali-smile.gif', alt: 'Smiling Baahubali' },
+  });
   const GOOGLE_STUN_SERVER = { urls: 'stun:stun.l.google.com:19302' };
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
@@ -106,7 +112,7 @@
   const emojiBarEl = document.getElementById('emoji-bar');
   const chatForm = document.getElementById('chat-form');
   const gifPickerBtn = document.getElementById('gif-picker-btn');
-  const gifKeyboardHintEl = document.getElementById('gif-keyboard-hint');
+  const gifPickerPanelEl = document.getElementById('gif-picker-panel');
   const chatInput = document.getElementById('chat-input');
   const chatSendBtn = document.getElementById('chat-send-btn');
   const chatSoundBtn = document.getElementById('chat-sound-btn');
@@ -615,132 +621,21 @@
     }
   }
 
-  function isSafeGifSrc(value) {
-    if (typeof value !== 'string') {
-      return false;
-    }
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return false;
-    }
-    if (/^data:image\/(?:gif|webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-      return true;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-    } catch (_err) {
-      return false;
-    }
+  function getCuratedGif(gifId) {
+    if (typeof gifId !== 'string') return null;
+    const gif = CURATED_GIFS[gifId];
+    return gif
+      ? { id: gifId, alt: gif.alt, src: chrome.runtime.getURL(`assets/gifs/${gif.file}`) }
+      : null;
   }
 
-  function normalizeGifUrl(rawUrl) {
-    if (typeof rawUrl !== 'string') {
-      return '';
-    }
-    const trimmed = rawUrl.trim();
-    if (!trimmed) {
-      return '';
-    }
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        return '';
-      }
-      if (/^i\.imgur\.com$/i.test(parsed.hostname) && /\.gifv$/i.test(parsed.pathname)) {
-        parsed.pathname = parsed.pathname.replace(/\.gifv$/i, '.gif');
-        return parsed.toString();
-      }
-      if (/^(?:www\.)?giphy\.com$/i.test(parsed.hostname)) {
-        const giphyMatch = parsed.pathname.match(/\/(?:gifs|embed)\/(?:.*-)?([A-Za-z0-9]+)\/?$/);
-        if (giphyMatch && giphyMatch[1]) {
-          return `https://media.giphy.com/media/${giphyMatch[1]}/giphy.gif`;
-        }
-      }
-      return parsed.toString();
-    } catch (_err) {
-      return '';
-    }
-  }
-
-  function isLikelyGifUrl(rawUrl) {
-    const normalized = normalizeGifUrl(rawUrl);
-    if (!normalized) {
-      return false;
-    }
-    try {
-      const parsed = new URL(normalized);
-      if (/\.(?:gif|gifv|webp)(?:$|\?)/i.test(parsed.pathname + parsed.search)) {
-        return true;
-      }
-      if (/^(?:media\d*|c|i)\.(?:tenor|giphy)\.com$/i.test(parsed.hostname)) {
-        return true;
-      }
-      if (/^(?:www\.)?giphy\.com$/i.test(parsed.hostname) && /\/(?:gifs|embed)\//i.test(parsed.pathname)) {
-        return true;
-      }
-      return false;
-    } catch (_err) {
-      return false;
-    }
-  }
-
-  function extractGifUrlFromText(rawText) {
-    if (typeof rawText !== 'string') {
-      return null;
-    }
-    const trimmed = rawText.trim();
-    if (!trimmed) {
-      return null;
-    }
-    if (!/\s/.test(trimmed) && isLikelyGifUrl(trimmed)) {
-      return { gifUrl: normalizeGifUrl(trimmed), captionText: '' };
-    }
-    const tokens = trimmed.split(/\s+/);
-    for (let i = 0; i < tokens.length; i += 1) {
-      if (isLikelyGifUrl(tokens[i])) {
-        const gifUrl = normalizeGifUrl(tokens[i]);
-        const remaining = [...tokens.slice(0, i), ...tokens.slice(i + 1)].join(' ').trim();
-        return { gifUrl, captionText: remaining };
-      }
-    }
-    return null;
-  }
-
-  function extractGifFromClipboardHtml(html) {
-    if (typeof html !== 'string' || !html.includes('<img')) {
-      return '';
-    }
-    try {
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      const imgs = doc.querySelectorAll('img[src]');
-      for (const img of imgs) {
-        const src = img.getAttribute('src') || '';
-        const normalized = normalizeGifUrl(src);
-        if (!normalized) {
-          continue;
-        }
-        if (
-          isLikelyGifUrl(normalized) ||
-          /gif/i.test(normalized) ||
-          /(?:tenor|giphy|imgur|klipy)/i.test(normalized)
-        ) {
-          return normalized;
-        }
-      }
-    } catch (_err) {
-      // Ignore malformed clipboard HTML.
-    }
-    return '';
-  }
-
-  function appendChatMessage({ id = null, author, text = '', gifUrl = '', gifAlt = 'GIF', timestamp, isSelf }) {
-    const safeGifUrl = isSafeGifSrc(gifUrl) ? gifUrl.trim() : '';
+  function appendChatMessage({ id = null, author, text = '', gifId = '', gifAlt = 'GIF', timestamp, isSelf }) {
+    const gif = getCuratedGif(gifId);
     const rawText = typeof text === 'string' ? text.trim() : '';
     const captionText =
-      safeGifUrl && (rawText === '[GIF]' || rawText === safeGifUrl) ? '' : rawText;
+      gif && rawText === '[GIF]' ? '' : rawText;
 
-    if (!captionText && !safeGifUrl) {
+    if (!captionText && !gif) {
       return;
     }
 
@@ -768,14 +663,14 @@
     meta.appendChild(timeSpan);
 
     const bubble = document.createElement('div');
-    bubble.className = safeGifUrl ? 'chat-bubble has-gif' : 'chat-bubble';
+    bubble.className = gif ? 'chat-bubble has-gif' : 'chat-bubble';
 
-    if (safeGifUrl) {
+    if (gif) {
       const img = document.createElement('img');
       img.className = 'chat-gif-img';
       img.loading = 'lazy';
-      img.alt = typeof gifAlt === 'string' && gifAlt.trim() ? gifAlt.trim() : 'GIF';
-      img.src = safeGifUrl;
+      img.alt = gif.alt || (typeof gifAlt === 'string' && gifAlt.trim() ? gifAlt.trim() : 'GIF');
+      img.src = gif.src;
 
       img.addEventListener('load', () => {
         const nearBottom =
@@ -791,15 +686,7 @@
         }
         img.remove();
         bubble.classList.remove('has-gif');
-        if (/^https?:\/\//i.test(safeGifUrl)) {
-          const link = document.createElement('a');
-          link.className = 'chat-gif-fallback';
-          link.href = safeGifUrl;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.textContent = safeGifUrl;
-          bubble.prepend(link);
-        } else if (!captionText) {
+        if (!captionText) {
           bubble.textContent = '[GIF failed to load]';
         }
       });
@@ -2421,19 +2308,10 @@
 
     if (data.type === 'CHAT') {
       const rawText = typeof data.text === 'string' ? data.text.trim() : '';
-      const rawGifUrl = typeof data.gifUrl === 'string' ? data.gifUrl.trim() : '';
-      let gifUrl = isSafeGifSrc(rawGifUrl) ? rawGifUrl : '';
-      let text = rawText;
+      const gifId = getCuratedGif(data.gifId)?.id || '';
+      const text = rawText === '[GIF]' && gifId ? '' : rawText;
 
-      if (!gifUrl && rawText) {
-        const extracted = extractGifUrlFromText(rawText);
-        if (extracted) {
-          gifUrl = extracted.gifUrl;
-          text = extracted.captionText;
-        }
-      }
-
-      if (!text && !gifUrl) {
+      if (!text && !gifId) {
         return;
       }
 
@@ -2447,13 +2325,13 @@
         id: msgId,
         author,
         text,
-        gifUrl,
-        gifAlt,
+        gifId,
+        gifAlt: gifId ? getCuratedGif(gifId).alt : gifAlt,
         timestamp,
         isSelf: false,
       });
 
-      const notifyText = gifUrl
+      const notifyText = gifId
         ? text && text !== '[GIF]'
           ? text
           : 'Sent a GIF'
@@ -2501,8 +2379,8 @@
             id: msgId,
             author,
             text,
-            gifUrl: gifUrl || undefined,
-            gifAlt: gifUrl ? gifAlt : undefined,
+            gifId: gifId || undefined,
+            gifAlt: gifId ? getCuratedGif(gifId).alt : undefined,
             timestamp,
           },
           sourceConn.peer
@@ -3249,55 +3127,41 @@
     syncActivityTextEl.textContent = `You synced · ${formatDuration(state.currentTime)}`;
   }
 
-  function hideGifKeyboardHint() {
-    if (!gifKeyboardHintEl || !gifPickerBtn) {
+  function hideGifPicker() {
+    if (!gifPickerPanelEl || !gifPickerBtn) {
       return;
     }
-    gifKeyboardHintEl.classList.add('hidden');
+    gifPickerPanelEl.classList.add('hidden');
     gifPickerBtn.setAttribute('aria-expanded', 'false');
     gifPickerBtn.classList.remove('is-active');
   }
 
-  function toggleGifKeyboardHint() {
-    if (!gifKeyboardHintEl || !gifPickerBtn || getOpenConnections().length === 0) {
+  function toggleGifPicker() {
+    if (!gifPickerPanelEl || !gifPickerBtn || getOpenConnections().length === 0) {
       return;
     }
-    const willShow = gifKeyboardHintEl.classList.contains('hidden');
-    gifKeyboardHintEl.classList.toggle('hidden', !willShow);
+    const willShow = gifPickerPanelEl.classList.contains('hidden');
+    gifPickerPanelEl.classList.toggle('hidden', !willShow);
     gifPickerBtn.setAttribute('aria-expanded', String(willShow));
     gifPickerBtn.classList.toggle('is-active', willShow);
-    chatInput.focus();
-    if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.show === 'function') {
-      try {
-        navigator.virtualKeyboard.show();
-      } catch (_err) {
-        // Ignore if virtual keyboard API is not applicable on desktop.
-      }
-    }
   }
 
-  function sendGifMessage(gifUrl, { caption = '', alt = 'GIF' } = {}) {
+  function sendGifMessage(gifId) {
     if (getOpenConnections().length === 0) {
       showAlert('Connect with a peer before sending GIFs.', 'info');
       return false;
     }
-    const safeUrl = isSafeGifSrc(gifUrl) ? gifUrl.trim() : '';
-    if (!safeUrl) {
-      showAlert('Please paste a valid GIF from your keyboard.', 'info');
-      return false;
-    }
-
-    const cleanCaption = typeof caption === 'string' ? caption.trim().slice(0, 500) : '';
-    const cleanAlt = typeof alt === 'string' && alt.trim() ? alt.trim().slice(0, 80) : 'GIF';
+    const gif = getCuratedGif(gifId);
+    if (!gif) return false;
     const id = generateMessageId();
     const timestamp = Date.now();
     const payload = {
       type: 'CHAT',
       id,
       author: displayName,
-      text: cleanCaption || '[GIF]',
-      gifUrl: safeUrl,
-      gifAlt: cleanAlt,
+      text: '[GIF]',
+      gifId: gif.id,
+      gifAlt: gif.alt,
       timestamp,
     };
 
@@ -3305,50 +3169,15 @@
     appendChatMessage({
       id,
       author: displayName,
-      text: cleanCaption,
-      gifUrl: safeUrl,
-      gifAlt: cleanAlt,
+      text: '[GIF]',
+      gifId: gif.id,
+      gifAlt: gif.alt,
       timestamp,
       isSelf: true,
     });
 
-    hideGifKeyboardHint();
-    chatInput.focus();
+    hideGifPicker();
     return true;
-  }
-
-  function handleGifFile(file) {
-    if (!file) {
-      return;
-    }
-    if (getOpenConnections().length === 0) {
-      showAlert('Connect with a peer before sending a GIF.', 'info');
-      return;
-    }
-    const isImage =
-      (typeof file.type === 'string' && /^image\/(?:gif|webp|png|jpeg)$/i.test(file.type)) ||
-      /\.(?:gif|webp|png|jpe?g)$/i.test(file.name || '');
-    if (!isImage) {
-      showAlert('Only GIF, WebP, PNG, or JPEG images can be sent in chat.', 'info');
-      return;
-    }
-    if (file.size > MAX_GIF_FILE_BYTES) {
-      showAlert('Image/GIF is too large for P2P chat (max 2.5 MB). Try pasting its URL instead.', 'info');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string' && isSafeGifSrc(reader.result)) {
-        sendGifMessage(reader.result, { alt: file.name || 'GIF' });
-      } else {
-        showAlert('Could not read the selected GIF file.');
-      }
-    };
-    reader.onerror = () => {
-      showAlert('Failed to read the selected GIF file.');
-    };
-    reader.readAsDataURL(file);
   }
 
   function sendChatMessage(rawText) {
