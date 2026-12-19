@@ -347,6 +347,7 @@ chrome.tabs.onRemoved.addListener(async (closedTabId) => {
     incomingCallNotifications.delete(notifId);
     chrome.notifications?.clear(notifId).catch(() => {});
   }
+  stopOffscreenRingtone().catch(() => {});
   try {
     const data = await chrome.storage.session.get(SESSION_KEYS);
     if (typeof data.sessionTabId === 'number' && data.sessionTabId === closedTabId) {
@@ -419,6 +420,7 @@ if (chrome.notifications) {
     const meta = incomingCallNotifications.get(notifId);
     incomingCallNotifications.delete(notifId);
     chrome.notifications.clear(notifId).catch(() => {});
+    stopOffscreenRingtone().catch(() => {});
 
     if (buttonIndex === 0) {
       await focusCallTabAndOpenDrawer(meta);
@@ -485,14 +487,46 @@ async function startTranslation(message, sender) {
   return { ok: true };
 }
 
+async function startOffscreenRingtone() {
+  if (!chrome.offscreen) {
+    return { ok: false };
+  }
+  try {
+    await ensureOffscreenDocument();
+    const res = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_RING_START' });
+    return res || { ok: true };
+  } catch (_err) {
+    return { ok: false };
+  }
+}
+
+async function stopOffscreenRingtone() {
+  if (!chrome.offscreen?.hasDocument || !(await chrome.offscreen.hasDocument())) {
+    return { ok: true };
+  }
+  let res = null;
+  try {
+    res = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_RING_STOP' });
+  } catch (_err) {
+    // Offscreen page may already have closed.
+  }
+  if (!res?.translationActive) {
+    await chrome.offscreen.closeDocument().catch(() => {});
+  }
+  return { ok: true };
+}
+
 async function stopTranslation() {
   if (chrome.offscreen?.hasDocument && (await chrome.offscreen.hasDocument())) {
+    let res = null;
     try {
-      await chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' });
+      res = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' });
     } catch (_error) {
       // The offscreen page may already have been closed.
     }
-    await chrome.offscreen.closeDocument();
+    if (!res?.ringtoneActive) {
+      await chrome.offscreen.closeDocument().catch(() => {});
+    }
   }
   return { ok: true };
 }
@@ -514,15 +548,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'INCOMING_CALL_NOTIFY') {
-    showIncomingCallNotification(message.callerName, sender);
+    if (message.showSystemNotification !== false) {
+      showIncomingCallNotification(message.callerName, sender);
+    }
+    if (message.playRingtone !== false) {
+      startOffscreenRingtone()
+        .then((res) => sendResponse(res))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
     sendResponse({ ok: true });
     return false;
   }
 
   if (message.type === 'INCOMING_CALL_CLEAR') {
     clearIncomingCallNotification(sender);
-    sendResponse({ ok: true });
-    return false;
+    if (message.notificationOnly) {
+      sendResponse({ ok: true });
+      return false;
+    }
+    stopOffscreenRingtone()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: true }));
+    return true;
   }
 
   if (message.type === 'WT_FRAME_MEDIA_DETECTED') {

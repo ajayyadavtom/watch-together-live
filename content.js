@@ -54,6 +54,7 @@
   const DOCK_LINK_BTN_ID = 'wt-dock-link-btn';
   const DOCK_CHAT_BTN_ID = 'wt-dock-chat-btn';
   const DOCK_LEAVE_BTN_ID = 'wt-dock-leave-btn';
+  const DOCK_CALL_BTN_ID = 'wt-dock-call-btn';
   const DOCK_TOOLTIP_ID = 'wt-dock-tooltip';
   const UNREAD_BADGE_ID = 'wt-unread-badge';
   const INCOMING_CALL_TOAST_ID = 'wt-incoming-call-toast';
@@ -81,6 +82,7 @@
   let dockLinkBtn = null;
   let dockChatBtn = null;
   let dockLeaveBtn = null;
+  let dockCallBtn = null;
   let dockTooltipEl = null;
   let unreadBadgeEl = null;
   let incomingCallToastEl = null;
@@ -1169,6 +1171,10 @@
         opacity: 0.92;
       }
 
+      #${MINI_DOCK_ID}.wt-dock-has-incoming-call {
+        opacity: 1;
+      }
+
       #${MINI_DOCK_ID}:hover,
       #${MINI_DOCK_ID}:focus-within,
       #${MINI_DOCK_ID}.wt-dock-dragging {
@@ -1207,12 +1213,36 @@
       #${MINI_DOCK_ID}:hover .wt-dock-surface,
       #${MINI_DOCK_ID}:focus-within .wt-dock-surface,
       #${MINI_DOCK_ID}.wt-dock-dragging .wt-dock-surface,
-      #${MINI_DOCK_ID}.wt-dock-has-unread .wt-dock-surface {
+      #${MINI_DOCK_ID}.wt-dock-has-unread .wt-dock-surface,
+      #${MINI_DOCK_ID}.wt-dock-has-incoming-call .wt-dock-surface {
         background: rgba(11, 11, 13, 0.9);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
         border-color: rgba(255, 255, 255, 0.09);
         box-shadow: -4px 0 18px rgba(0, 0, 0, 0.48);
+      }
+
+      #${MINI_DOCK_ID}.wt-dock-has-incoming-call .wt-dock-surface {
+        border-color: rgba(34, 197, 94, 0.55);
+      }
+
+      #${MINI_DOCK_ID} #${DOCK_CALL_BTN_ID} {
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: #22c55e;
+        color: #052e16;
+        animation: wtCallRingPulse 1.4s ease-in-out infinite;
+      }
+
+      #${MINI_DOCK_ID} #${DOCK_CALL_BTN_ID}:hover {
+        background: #4ade80;
+        color: #052e16;
+      }
+
+      #${MINI_DOCK_ID} #${DOCK_CALL_BTN_ID}.wt-dock-call-hidden {
+        display: none;
+        animation: none;
       }
 
       #${MINI_DOCK_ID} .wt-dock-divider {
@@ -2026,13 +2056,26 @@
       titleNode.textContent = callerName || 'Peer';
     }
     incomingCallToastEl.classList.remove('wt-toast-hidden');
-    syncDrawerTopLayer();
+    if (miniDock) {
+      miniDock.classList.add('wt-dock-has-incoming-call');
+    }
+    if (dockCallBtn) {
+      dockCallBtn.classList.remove('wt-dock-call-hidden');
+      dockCallBtn.title = `${callerName || 'Peer'} is calling — click to answer`;
+    }
+    syncDrawerTopLayer({ forceRepromote: true });
   }
 
   function hideIncomingCallToast({ keepCallerState = false } = {}) {
     if (!keepCallerState) {
       activeIncomingCallerName = '';
       stopHostRingtone();
+      if (miniDock) {
+        miniDock.classList.remove('wt-dock-has-incoming-call');
+      }
+      if (dockCallBtn) {
+        dockCallBtn.classList.add('wt-dock-call-hidden');
+      }
     }
     if (incomingCallToastEl) {
       incomingCallToastEl.classList.add('wt-toast-hidden');
@@ -2497,6 +2540,21 @@
       unreadBadgeEl.setAttribute('aria-hidden', 'true');
       dockChatBtn.appendChild(unreadBadgeEl);
 
+      dockCallBtn = document.createElement('button');
+      dockCallBtn.id = DOCK_CALL_BTN_ID;
+      dockCallBtn.className = 'wt-dock-btn wt-dock-call-hidden';
+      dockCallBtn.type = 'button';
+      dockCallBtn.setAttribute('aria-label', 'Incoming call — click to answer');
+      dockCallBtn.appendChild(buildPhoneSvg());
+      dockCallBtn.addEventListener('click', () => {
+        hideIncomingCallToast();
+        setDrawerCollapsed(false, { persist: true });
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          type: 'WT_ANSWER_INCOMING_CALL',
+        });
+      });
+
       dockLeaveBtn = document.createElement('button');
       dockLeaveBtn.id = DOCK_LEAVE_BTN_ID;
       dockLeaveBtn.className = 'wt-dock-btn wt-dock-leave-btn wt-dock-leave-offline';
@@ -2504,6 +2562,7 @@
       dockLeaveBtn.setAttribute('aria-label', 'Leave room');
       dockLeaveBtn.appendChild(buildLeaveSvg());
 
+      actionsGroup.appendChild(dockCallBtn);
       actionsGroup.appendChild(dockLinkBtn);
       actionsGroup.appendChild(dockChatBtn);
       actionsGroup.appendChild(dockLeaveBtn);
