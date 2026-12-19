@@ -7,6 +7,7 @@ class PCMProcessor extends AudioWorkletProcessor {
     this.sourceFrames = 0;
     this.bucketSum = 0;
     this.bucketCount = 0;
+    this.chunkPeak = 0;
     this.pcmChunk = [];
     this.chunkSamples = 1600; // 100 ms at 16 kHz; below Sarvam's frame limit.
   }
@@ -20,8 +21,10 @@ class PCMProcessor extends AudioWorkletProcessor {
     for (let offset = 0; offset < bytes.length; offset += step) {
       binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + step, bytes.length)));
     }
-    this.port.postMessage({ type: 'PCM_CHUNK', data: btoa(binary) });
+    const active = this.chunkPeak > 0.0025;
+    this.port.postMessage({ type: 'PCM_CHUNK', data: btoa(binary), active });
     this.pcmChunk = [];
+    this.chunkPeak = 0;
   }
 
   process(inputs, outputs) {
@@ -41,6 +44,8 @@ class PCMProcessor extends AudioWorkletProcessor {
       let mono = 0;
       for (let channel = 0; channel < input.length; channel += 1) mono += input[channel][frame] || 0;
       mono /= input.length;
+      const absMono = Math.abs(mono);
+      if (absMono > this.chunkPeak) this.chunkPeak = absMono;
       this.bucketSum += mono;
       this.bucketCount += 1;
       this.sourceFrames += 1;

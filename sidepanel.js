@@ -3699,6 +3699,7 @@
         isTranslating = false;
         return;
       }
+      persistSarvamApiKey(apiKey);
       setTranslationStatus('Connecting…', 'active');
       const result = await chrome.runtime.sendMessage({
         type: 'START_TRANSLATION',
@@ -3713,6 +3714,7 @@
       }
     } else {
       await chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' });
+      sendToActiveTab({ type: 'CLEAR_CAPTION' });
       setTranslationStatus('Off');
     }
   });
@@ -3889,10 +3891,14 @@
       if (message.status === 'connected') {
         setTranslationStatus(listeningStatusText(), 'active');
       } else if (message.status === 'disconnected') {
+        const reasonSuffix = message.reason ? `: ${message.reason}` : '';
         setTranslationStatus(
-          `Sarvam stream disconnected (code ${message.code ?? '—'}). Toggle Live Translate to retry.`,
+          `Sarvam stream disconnected (code ${message.code ?? '—'}${reasonSuffix}). Toggle Live Translate to retry.`,
           'error'
         );
+        translateToggle.checked = false;
+        isTranslating = false;
+        chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' }).catch(() => {});
       }
       return false;
     }
@@ -3913,7 +3919,13 @@
       if (!isTranslating) {
         return false;
       }
-      const caption = { type: 'CAPTION', text: message.text, original: message.original };
+      const captionText = typeof message.text === 'string' ? message.text.trim() : '';
+      if (!captionText) {
+        return false;
+      }
+      const snippet = captionText.length > 38 ? `${captionText.slice(0, 38)}…` : captionText;
+      setTranslationStatus(`Live · ${snippet}`, 'active');
+      const caption = { type: 'CAPTION', text: captionText, original: message.original };
       broadcastToPeers(caption);
       sendToActiveTab({ type: 'RENDER_CAPTION', text: caption.text, original: caption.original });
       return false;

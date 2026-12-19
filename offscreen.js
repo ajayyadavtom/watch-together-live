@@ -11,6 +11,13 @@
   let isStarting = false;
   let queuedAudio = [];
   let sessionId = 0;
+  let flushTimer = null;
+  let hasBufferedSpeech = false;
+  let lastFinalAt = 0;
+  let lastPartialText = '';
+  let lastPartialAt = 0;
+  let lastEmittedPartial = '';
+  let lastPartialEmitAt = 0;
   let ringtoneCtx = null;
   let ringtoneTimer = null;
   let ringtoneAudio = null;
@@ -165,15 +172,56 @@
       model: 'saaras:v4',
       language_code: sourceLang || 'te-IN',
       mode: 'translate',
+      input_audio_codec: 'pcm_s16le',
       sample_rate: '16000',
-      encoding: 'linear16',
-      stream_type: 'balanced',
+      stream_type: 'fast',
+      vad_signals: 'true',
+      flush_signal: 'true',
     });
     return `${WS_BASE}/speech-to-text-realtime/ws?${params.toString()}`;
   }
 
+  function clearFlushTimer() {
+    if (flushTimer) {
+      clearInterval(flushTimer);
+      flushTimer = null;
+    }
+    hasBufferedSpeech = false;
+    lastFinalAt = 0;
+    lastPartialText = '';
+    lastPartialAt = 0;
+    lastEmittedPartial = '';
+    lastPartialEmitAt = 0;
+  }
+
+  function startFlushTimer(expectedSession) {
+    clearFlushTimer();
+    lastFinalAt = Date.now();
+    flushTimer = setInterval(() => {
+      if (expectedSession !== sessionId || !socket || socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      if (!hasBufferedSpeech) {
+        return;
+      }
+      const now = Date.now();
+      const sinceFinal = now - lastFinalAt;
+      const partialPauseElapsed = lastPartialText && now - lastPartialAt >= 1500;
+      if (sinceFinal >= 2800 || partialPauseElapsed) {
+        try {
+          socket.send(JSON.stringify({ event: 'flush' }));
+          hasBufferedSpeech = false;
+          lastFinalAt = now;
+        } catch (_err) {
+          // Ignore send errors while socket closes.
+        }
+      }
+    }, 900);
+  }
+
   function openSocket() {
     if (!config?.apiKey) throw new Error('Sarvam API key is missing.');
+    clearFlushTimer();
     if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
       socket.close();
     }
@@ -184,6 +232,7 @@
     socket = new WebSocket(makeSocketUrl(config.sourceLang), [`api-subscription-key.${String(config.apiKey || '').trim()}`]);
     socket.onopen = () => {
       if (thisSession !== sessionId) return;
+      startFlushTimer(thisSession);
       notify({ type: 'TRANSLATION_STATUS', status: 'connected' });
       for (const audio of queuedAudio.splice(0)) sendAudio(audio);
     };
@@ -198,13 +247,22 @@
     socket.onerror = () => notify({ type: 'TRANSLATION_ERROR', error: 'Could not connect to Sarvam Realtime STT. Check your API key and network.' });
     socket.onclose = (event) => {
       if (thisSession === sessionId) {
-        notify({ type: 'TRANSLATION_STATUS', status: 'disconnected', code: event.code });
+        clearFlushTimer();
+        notify({
+          type: 'TRANSLATION_STATUS',
+          status: 'disconnected',
+          code: event.code,
+          reason: typeof event.reason === 'string' ? event.reason : '',
+        });
       }
     };
   }
 
-  function sendAudio(base64) {
+  function sendAudio(base64, active = true) {
     if (!base64 || !socket) return;
+    if (active) {
+      hasBufferedSpeech = true;
+    }
     if (socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ event: 'audio_input', audio: base64 }));
     } else if (socket.readyState === WebSocket.CONNECTING) {
@@ -213,14 +271,7 @@
     }
   }
 
-  async function translateEnglishLine(line, expectedSession) {
-    const text = String(line || '').trim();
-    if (!text || expectedSession !== sessionId) return;
-    if (config.targetLang === 'en') {
-      notify({ type: 'TRANSLATION_CAPTION', text, original: text });
-      return;
-    }
-
+  async function requestTranslationModel(text, modelName) {
     const response = await fetch(`${API_BASE}/v2/chat/completions`, {
       method: 'POST',
       headers: {
@@ -228,7 +279,7 @@
         'api-subscription-key': String(config.apiKey || '').trim(),
       },
       body: JSON.stringify({
-        model: 'gemma4',
+        model: modelName,
         messages: [
           {
             role: 'system',
@@ -245,24 +296,86 @@
     });
     if (!response.ok) {
       const detail = (await response.text()).slice(0, 300);
-      throw new Error(`Sarvam translation failed (${response.status}): ${detail}`);
+      const err = new Error(`Sarvam translation failed (${response.status}): ${detail}`);
+      err.status = response.status;
+      throw err;
     }
     const result = await response.json();
+    const rawContent = result?.choices?.[0]?.message?.content;
+    return typeof rawContent === 'string' ? rawContent.trim().replace(/^["']|["']$/g, '') : '';
+  }
+
+  async function translateEnglishLine(line, expectedSession) {
+    const text = String(line || '').trim();
+    if (!text || expectedSession !== sessionId) return;
+    if (config.targetLang === 'en') {
+      notify({ type: 'TRANSLATION_CAPTION', text, original: text });
+      return;
+    }
+
+    let translated = '';
+    try {
+      translated = await requestTranslationModel(text, 'gemma4');
+    } catch (error) {
+      if (error && (error.status === 400 || error.status === 404 || error.status === 422)) {
+        translated = await requestTranslationModel(text, 'sarvam-105b');
+      } else {
+        throw error;
+      }
+    }
     if (expectedSession !== sessionId) return;
-    const translated = result?.choices?.[0]?.message?.content?.trim();
     if (translated) notify({ type: 'TRANSLATION_CAPTION', text: translated, original: text });
+  }
+
+  function extractTranscriptText(event) {
+    if (!event || typeof event !== 'object') return '';
+    const candidate =
+      event.transcript ||
+      event.text ||
+      event.data?.transcript ||
+      event.data?.text ||
+      '';
+    return typeof candidate === 'string' ? candidate.trim() : '';
   }
 
   function handleSTTEvent(event, expectedSession) {
     if (!event || expectedSession !== sessionId) return;
-    if (event.event === 'transcript.final' || event.type === 'final') {
-      const transcript = event.text || event.transcript;
-      if (transcript) translateEnglishLine(transcript, expectedSession).catch((error) => {
-        console.error('[WatchTogether] Subtitle translation failed:', error);
-        notify({ type: 'TRANSLATION_ERROR', error: error.message || 'Subtitle translation failed.' });
-      });
-    } else if (event.event === 'error' || event.type === 'error') {
-      notify({ type: 'TRANSLATION_ERROR', error: event.message || 'Sarvam speech recognition error.' });
+    const eventName = event.event || event.type;
+    if (eventName === 'transcript.final' || eventName === 'final' || eventName === 'data') {
+      const transcript = extractTranscriptText(event);
+      hasBufferedSpeech = false;
+      lastFinalAt = Date.now();
+      lastPartialText = '';
+      lastEmittedPartial = '';
+      if (transcript) {
+        translateEnglishLine(transcript, expectedSession).catch((error) => {
+          console.error('[WatchTogether] Subtitle translation failed:', error);
+          notify({ type: 'TRANSLATION_ERROR', error: error.message || 'Subtitle translation failed.' });
+        });
+      }
+    } else if (eventName === 'transcript.partial' || eventName === 'partial') {
+      const partial = extractTranscriptText(event);
+      if (partial) {
+        hasBufferedSpeech = true;
+        lastPartialText = partial;
+        lastPartialAt = Date.now();
+        if (config?.targetLang === 'en') {
+          const now = Date.now();
+          if (partial !== lastEmittedPartial && now - lastPartialEmitAt >= 250) {
+            lastEmittedPartial = partial;
+            lastPartialEmitAt = now;
+            notify({ type: 'TRANSLATION_CAPTION', text: partial, original: partial });
+          }
+        }
+      }
+    } else if (eventName === 'error') {
+      const errMsg =
+        event.message ||
+        event.error?.message ||
+        event.detail ||
+        event.data?.message ||
+        (event.code ? `Sarvam STT error (${event.code})` : 'Sarvam speech recognition error.');
+      notify({ type: 'TRANSLATION_ERROR', error: errMsg });
     }
   }
 
@@ -297,7 +410,7 @@
         outputChannelCount: [2],
       });
       workletNode.port.onmessage = (event) => {
-        if (event.data?.type === 'PCM_CHUNK') sendAudio(event.data.data);
+        if (event.data?.type === 'PCM_CHUNK') sendAudio(event.data.data, event.data.active !== false);
       };
       sourceNode.connect(workletNode);
       // Keep the captured tab's audio audible after tabCapture redirects it.
@@ -317,6 +430,7 @@
 
   async function stopCapture() {
     sessionId += 1;
+    clearFlushTimer();
     queuedAudio = [];
     if (socket) {
       try {
