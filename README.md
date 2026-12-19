@@ -9,7 +9,7 @@
 Because this extension is installed directly in Chrome (without the Chrome Web Store yet), follow these quick steps:
 
 ### 1. Download the Extension
-- **Option A — Extension ZIP (Recommended):**
+  - **Option A — Extension ZIP (Recommended):**
   Download [**`watch-together-live-extension.zip`**](https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip)
 - **Option B — Full Repository ZIP:**
   Click **Code → Download ZIP** on GitHub (or download [`main.zip`](https://github.com/ajayyadavtom/watch-together-live/archive/refs/heads/main.zip)).
@@ -45,6 +45,8 @@ Because this extension is installed directly in Chrome (without the Chrome Web S
 5. **Calls, Reactions & Live Translation (Optional):**
    - **Voice / Video Call:** Click **Call** (use **Perm** if Chrome needs microphone/camera permission). For strict networks/firewalls, add free Metered TURN credentials in the gear (**Settings**) panel.
    - **Live Translate:** Enter your own [Sarvam AI](https://www.sarvam.ai/) API key, choose source/subtitle languages, and toggle **Live Translate** to stream translated captions from tab audio.
+   - **Live captions:** The host captures the active tab's audio, keeps playback audible, and streams Telugu, Kannada, Hindi, or auto-detected speech through Sarvam Realtime STT. Captions can be shown in English or translated to casual Tagalog. The host's captions are relayed to room peers; guests do not need an API key.
+   - **API key setup:** Enter your Sarvam API key in the drawer's Live Translate section. It is saved in local Chrome extension storage and is not included in the downloadable ZIP. Sarvam usage may incur charges under your account.
 
 ---
 
@@ -71,3 +73,7 @@ Because this extension is installed directly in Chrome (without the Chrome Web S
 | `permissions.html` / `permissions.js` | Microphone & camera permission helper page |
 | `offscreen.html` / `offscreen.js` / `pcm-processor.js` | Offscreen tab audio capture & Sarvam WebSocket translation |
 | `watch-together-live-extension.zip` | Ready-to-unzip extension bundle for easy sharing |
+
+## Updating the Download Bundle
+
+The GitHub download link above points to `watch-together-live-extension.zip`. It contains the unpacked extension files (excluding repository metadata and documentation). Extract the archive, then select the extracted extension folder in Chrome's **Load unpacked** dialog. Download a fresh copy after each release to get the latest version.
