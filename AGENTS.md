@@ -81,6 +81,7 @@ Declared in `manifest.json`:
 - `SYSTEM`: `{ type: 'SYSTEM', text }` — Room join/leave system notifications.
 - `ROOM_CLOSED`: `{ type: 'ROOM_CLOSED' }` — Sent by Host when explicitly clicking Leave so Guests clear saved reconnect state instead of retrying.
 - `CHAT`: `{ type: 'CHAT', id, author, text, gifId?, gifAlt?, timestamp }` — Live room text and bundled GIF messages. GIFs use curated IDs from `assets/gifs/`; no GIF API key or URL is used.
+- `CHAT_GIF_CHUNK`: `{ type: 'CHAT_GIF_CHUNK', transferId, id, author, gifId, gifAlt, timestamp, index, total, chunk }` — Transfers bundled GIF data in small ordered PeerJS DataChannel messages so every room peer can render it without fetching a URL.
 - `CHAT_SEEN`: `{ type: 'CHAT_SEEN', lastSeenId }` — Read receipt sent when chat is open and visible.
 - `SHARE_VIDEO` / `CHANGE_VIDEO`: `{ type: 'SHARE_VIDEO', url, title, currentTime, paused, hasVideo, senderName, timestamp }` — Shared media link card.
 - `EMOJI_REACTION` / `CAPTION` — Broadcasts live emoji reactions and translated captions.

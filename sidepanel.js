@@ -9,6 +9,8 @@
   const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
   const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync';
   const STORAGE_KEY_CHAT_SOUND_MUTED = 'wt_chat_sound_muted';
+  const GIF_CHUNK_CHARS = 12000;
+  const MAX_GIF_TRANSFER_BYTES = 600 * 1024;
   const CURATED_GIFS = Object.freeze({
     'baahubali-praying': { file: 'baahubali-praying.gif', alt: 'Praying Baahubali' },
     'baahubali-shy': { file: 'baahubali-shy.gif', alt: 'Shy Baahubali' },
@@ -186,6 +188,7 @@
   const outgoingMessageRows = new Map();
   /** @type {Map<string, { id: string, sourcePeerId: string }>} */
   const pendingSeenBySender = new Map();
+  const pendingGifTransfers = new Map();
 
   function generateDefaultName() {
     const suffix = Math.floor(100 + Math.random() * 900);
@@ -629,13 +632,124 @@
       : null;
   }
 
-  function appendChatMessage({ id = null, author, text = '', gifId = '', gifAlt = 'GIF', timestamp, isSelf }) {
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const blockSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += blockSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + blockSize));
+    }
+    return btoa(binary);
+  }
+
+  function setChatRowGifData(messageId, dataUrl, altText, metadata = {}) {
+    const row = Array.from(chatMessagesEl.querySelectorAll('.chat-bubble-row')).find(
+      (candidate) => candidate.dataset.messageId === messageId
+    );
+    if (!row) {
+      appendChatMessage({
+        id: messageId,
+        author: metadata.author || 'Peer',
+        text: '[GIF]',
+        gifId: metadata.gifId || '',
+        gifDataUrl: dataUrl,
+        gifAlt: altText,
+        timestamp: metadata.timestamp || Date.now(),
+        isSelf: false,
+      });
+      return;
+    }
+
+    const bubble = row.querySelector('.chat-bubble');
+    if (!bubble) return;
+    let img = bubble.querySelector('.chat-gif-img');
+    if (!img) {
+      bubble.replaceChildren();
+      bubble.classList.add('has-gif');
+      img = document.createElement('img');
+      img.className = 'chat-gif-img';
+      bubble.appendChild(img);
+    }
+    img.alt = altText || 'GIF';
+    img.src = dataUrl;
+  }
+
+  function handleIncomingGifChunk(sourceConn, data, entry) {
+    const transferId = typeof data.transferId === 'string' ? data.transferId : '';
+    const index = Number(data.index);
+    const total = Number(data.total);
+    const chunk = typeof data.chunk === 'string' ? data.chunk : '';
+    if (
+      !transferId ||
+      !Number.isInteger(index) ||
+      !Number.isInteger(total) ||
+      total < 1 ||
+      total > Math.ceil((MAX_GIF_TRANSFER_BYTES * 4 / 3) / GIF_CHUNK_CHARS) ||
+      index < 0 ||
+      index >= total ||
+      !chunk ||
+      chunk.length > GIF_CHUNK_CHARS
+    ) {
+      return;
+    }
+
+    if (role === 'host') {
+      broadcastToPeers(data, sourceConn.peer);
+    }
+
+    const key = `${sourceConn.peer}:${transferId}`;
+    let transfer = pendingGifTransfers.get(key);
+    if (!transfer) {
+      transfer = {
+        total,
+        parts: new Array(total),
+        received: 0,
+        author: sanitizeName(data.author) || (entry ? entry.name : 'Peer'),
+        gifId: typeof data.gifId === 'string' ? data.gifId : '',
+        gifAlt: typeof data.gifAlt === 'string' ? data.gifAlt : 'GIF',
+        timestamp: typeof data.timestamp === 'number' ? data.timestamp : Date.now(),
+        timeout: setTimeout(() => pendingGifTransfers.delete(key), 60000),
+      };
+      pendingGifTransfers.set(key, transfer);
+    }
+    if (transfer.total !== total || transfer.parts[index] !== undefined) return;
+    transfer.parts[index] = chunk;
+    transfer.received += 1;
+    if (transfer.received !== transfer.total) return;
+
+    clearTimeout(transfer.timeout);
+    pendingGifTransfers.delete(key);
+    const base64 = transfer.parts.join('');
+    if (base64.length > MAX_GIF_TRANSFER_BYTES * 4 / 3 + 8) return;
+    setChatRowGifData(
+      transferId,
+      `data:image/gif;base64,${base64}`,
+      transfer.gifAlt,
+      transfer
+    );
+  }
+
+  function appendChatMessage({
+    id = null,
+    author,
+    text = '',
+    gifId = '',
+    gifDataUrl = '',
+    gifAlt = 'GIF',
+    timestamp,
+    isSelf,
+  }) {
     const gif = getCuratedGif(gifId);
+    const safeGifDataUrl =
+      typeof gifDataUrl === 'string' && /^data:image\/gif;base64,[A-Za-z0-9+/=]+$/i.test(gifDataUrl)
+        ? gifDataUrl
+        : '';
+    const gifSrc = safeGifDataUrl || (gif && gif.src) || '';
     const rawText = typeof text === 'string' ? text.trim() : '';
     const captionText =
       gif && rawText === '[GIF]' ? '' : rawText;
 
-    if (!captionText && !gif) {
+    if (!captionText && !gifSrc) {
       return;
     }
 
@@ -663,13 +777,13 @@
     meta.appendChild(timeSpan);
 
     const bubble = document.createElement('div');
-    bubble.className = gif ? 'chat-bubble has-gif' : 'chat-bubble';
+    bubble.className = gifSrc ? 'chat-bubble has-gif' : 'chat-bubble';
 
-    if (gif) {
+    if (gifSrc) {
       const img = document.createElement('img');
       img.className = 'chat-gif-img';
-      img.alt = gif.alt || (typeof gifAlt === 'string' && gifAlt.trim() ? gifAlt.trim() : 'GIF');
-      img.src = gif.src;
+      img.alt = (gif && gif.alt) || (typeof gifAlt === 'string' && gifAlt.trim() ? gifAlt.trim() : 'GIF');
+      img.src = gifSrc;
 
       img.addEventListener('load', () => {
         const nearBottom =
@@ -2305,6 +2419,11 @@
       return;
     }
 
+    if (data.type === 'CHAT_GIF_CHUNK') {
+      handleIncomingGifChunk(sourceConn, data, entry);
+      return;
+    }
+
     if (data.type === 'CHAT') {
       const rawText = typeof data.text === 'string' ? data.text.trim() : '';
       const gifId = getCuratedGif(data.gifId)?.id || '';
@@ -3145,6 +3264,31 @@
     gifPickerBtn.classList.toggle('is-active', willShow);
   }
 
+  async function sendGifAssetChunks(gif, messageId, timestamp) {
+    const response = await fetch(gif.src);
+    if (!response.ok) throw new Error('Unable to read bundled GIF.');
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > MAX_GIF_TRANSFER_BYTES) {
+      throw new Error('GIF is too large to send to room peers.');
+    }
+    const base64 = arrayBufferToBase64(buffer);
+    const total = Math.ceil(base64.length / GIF_CHUNK_CHARS);
+    for (let index = 0; index < total; index += 1) {
+      broadcastToPeers({
+        type: 'CHAT_GIF_CHUNK',
+        transferId: messageId,
+        id: messageId,
+        author: displayName,
+        gifId: gif.id,
+        gifAlt: gif.alt,
+        timestamp,
+        index,
+        total,
+        chunk: base64.slice(index * GIF_CHUNK_CHARS, (index + 1) * GIF_CHUNK_CHARS),
+      });
+    }
+  }
+
   function sendGifMessage(gifId) {
     if (getOpenConnections().length === 0) {
       showAlert('Connect with a peer before sending GIFs.', 'info');
@@ -3176,6 +3320,10 @@
     });
 
     hideGifPicker();
+    sendGifAssetChunks(gif, id, timestamp).catch((error) => {
+      console.warn('[WatchTogether] Could not send GIF data to peers:', error);
+      showAlert('Could not share the GIF with your room. Reload the extension and try again.');
+    });
     return true;
   }
 

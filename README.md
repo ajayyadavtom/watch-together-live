@@ -45,7 +45,7 @@ Because this extension is installed directly in Chrome (without the Chrome Web S
 5. **Calls, Reactions & Live Translation (Optional):**
    - **Voice / Video Call:** Click **Call** (use **Perm** if Chrome needs microphone/camera permission). For strict networks/firewalls, add free Metered TURN credentials in the gear (**Settings**) panel.
    - **Live Translate:** Enter your own [Sarvam AI](https://www.sarvam.ai/) API key, choose source/subtitle languages, and toggle **Live Translate** to stream translated captions from tab audio.
-   - **Chat GIFs:** Click **GIF** to choose one of the bundled Baahubali GIFs. No GIF API key or URL is needed.
+   - **Chat GIFs:** Click **GIF** to choose one of the bundled Baahubali GIFs. They are shared directly with room peers; no GIF API key or URL is needed. Everyone in the room should reload the updated extension.
    - **Live captions:** The host captures the active tab's audio, keeps playback audible, and streams Telugu, Kannada, Hindi, or auto-detected speech through Sarvam Realtime STT. Captions can be shown in English or translated to casual Tagalog. The host's captions are relayed to room peers; guests do not need an API key.
    - **API key setup:** Enter your Sarvam API key in the drawer's Live Translate section. It is saved in local Chrome extension storage and is not included in the downloadable ZIP. Sarvam usage may incur charges under your account.
 
