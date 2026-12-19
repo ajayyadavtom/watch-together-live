@@ -475,7 +475,25 @@ async function startTranslation(message, sender) {
   if (!apiKey) throw new Error('Enter a Sarvam API key before starting translation.');
 
   await ensureOffscreenDocument();
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+  let streamId;
+  try {
+    streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+  } catch (error) {
+    const raw = String((error && error.message) || error || '').toLowerCase();
+    if (
+      raw.includes('invoke') ||
+      raw.includes('invoked') ||
+      raw.includes('active tab') ||
+      raw.includes('activetab') ||
+      raw.includes('user gesture') ||
+      raw.includes('cannot access')
+    ) {
+      throw new Error(
+        "Click the extension icon in Chrome's toolbar once on this video tab, then toggle Live Translate ON again."
+      );
+    }
+    throw error;
+  }
   const config = {
     streamId,
     apiKey,

@@ -50,6 +50,7 @@
   const shareVideoBtn = document.getElementById('share-video-btn');
 
   const translateToggle = document.getElementById('translate-toggle');
+  const translationStatusEl = document.getElementById('translation-status');
   const sourceLangSelect = document.getElementById('source-lang-select');
   const targetLangSelect = document.getElementById('target-lang-select');
   const sarvamApiKeyInput = document.getElementById('sarvam-api-key');
@@ -3073,6 +3074,7 @@
       if (translateToggle) {
         translateToggle.checked = false;
       }
+      setTranslationStatus('Off');
       chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' }).catch(() => {});
       sendToActiveTab({ type: 'CLEAR_CAPTION' }).catch(() => {});
     }
@@ -3585,27 +3587,56 @@
     persistDisplayName(displayNameInput.value);
   });
 
+  function setTranslationStatus(text, tone) {
+    if (!translationStatusEl) {
+      return;
+    }
+    translationStatusEl.textContent = text;
+    translationStatusEl.classList.remove('is-active', 'is-error');
+    if (tone === 'active') {
+      translationStatusEl.classList.add('is-active');
+    } else if (tone === 'error') {
+      translationStatusEl.classList.add('is-error');
+    }
+  }
+
+  function listeningStatusText() {
+    const labels = {
+      'te-IN': 'Telugu',
+      'kn-IN': 'Kannada',
+      'hi-IN': 'Hindi',
+      auto: 'auto-detected speech',
+    };
+    const label = labels[sourceLangSelect.value] || sourceLangSelect.value || 'speech';
+    return `Listening (${label})…`;
+  }
+
   translateToggle.addEventListener('change', async () => {
     isTranslating = translateToggle.checked;
     if (isTranslating) {
       const apiKey = sarvamApiKeyInput.value.trim();
       if (!apiKey) {
+        setTranslationStatus('Enter a Sarvam API key to enable live translation.', 'error');
         showAlert('Please enter a Sarvam API key to enable live translation.');
         translateToggle.checked = false;
         isTranslating = false;
         return;
       }
+      setTranslationStatus('Connecting…', 'active');
       const result = await chrome.runtime.sendMessage({
         type: 'START_TRANSLATION',
         config: { sourceLang: sourceLangSelect.value, targetLang: targetLangSelect.value, apiKey },
       });
       if (!result?.ok) {
-        showAlert(result?.error || 'Failed to start live translation.');
+        const errorText = result?.error || 'Failed to start live translation.';
+        setTranslationStatus(errorText, 'error');
+        showAlert(errorText);
         translateToggle.checked = false;
         isTranslating = false;
       }
     } else {
       await chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' });
+      setTranslationStatus('Off');
     }
   });
 
@@ -3739,11 +3770,28 @@
       return false;
     }
 
+    if (message.type === 'TRANSLATION_STATUS') {
+      if (!isTranslating) {
+        return false;
+      }
+      if (message.status === 'connected') {
+        setTranslationStatus(listeningStatusText(), 'active');
+      } else if (message.status === 'disconnected') {
+        setTranslationStatus(
+          `Sarvam stream disconnected (code ${message.code ?? '—'}). Toggle Live Translate to retry.`,
+          'error'
+        );
+      }
+      return false;
+    }
+
     if (message.type === 'TRANSLATION_ERROR') {
       if (!isTranslating) {
         return false;
       }
-      showAlert(message.error || 'Live translation failed.');
+      const errorText = message.error || 'Live translation failed.';
+      setTranslationStatus(errorText, 'error');
+      showAlert(errorText);
       translateToggle.checked = false;
       isTranslating = false;
       chrome.runtime.sendMessage({ type: 'STOP_TRANSLATION' }).catch(() => {});
