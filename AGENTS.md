@@ -80,7 +80,7 @@ Declared in `manifest.json`:
 - `PEER_LIST`: `{ type: 'PEER_LIST', peers }` — Host broadcasts updated participant names.
 - `SYSTEM`: `{ type: 'SYSTEM', text }` — Room join/leave system notifications.
 - `ROOM_CLOSED`: `{ type: 'ROOM_CLOSED' }` — Sent by Host when explicitly clicking Leave so Guests clear saved reconnect state instead of retrying.
-- `CHAT`: `{ type: 'CHAT', id, author, text, timestamp }` — Live room text chat messages.
+- `CHAT`: `{ type: 'CHAT', id, author, text, gifUrl?, gifAlt?, timestamp }` — Live room text and GIF chat messages (supports HTTPS GIF URLs, clipboard image/HTML paste, file upload, and optional GIPHY search).
 - `CHAT_SEEN`: `{ type: 'CHAT_SEEN', lastSeenId }` — Read receipt sent when chat is open and visible.
 - `SHARE_VIDEO` / `CHANGE_VIDEO`: `{ type: 'SHARE_VIDEO', url, title, currentTime, paused, hasVideo, senderName, timestamp }` — Shared media link card.
 - `EMOJI_REACTION` / `CAPTION` — Broadcasts live emoji reactions and translated captions.
@@ -88,7 +88,7 @@ Declared in `manifest.json`:
 
 ## Mandatory Engineering Rules
 1. **Vanilla JS / No Build Step**: Keep everything vanilla HTML, CSS, and JavaScript loadable directly via Chrome's "Load unpacked" feature. Do not introduce npm build scripts, TypeScript, JSX, or bundlers/frameworks.
-2. **No Hardcoded API Keys**: Never hardcode API keys, secrets, or tokens in any source file. Always prompt the user and store user-provided keys and settings (e.g., `wt_display_name`, `wt_sarvam_api_key`, `wt_turn_credentials`) in `chrome.storage.local`.
+2. **No Hardcoded API Keys**: Never hardcode API keys, secrets, or tokens in any source file. Always prompt the user and store user-provided keys and settings (e.g., `wt_display_name`, `wt_sarvam_api_key`, `wt_turn_credentials`, `wt_giphy_api_key`) in `chrome.storage.local`.
 3. **Local Libraries Only (MV3 CSP)**: Never load remote CDN scripts (`unpkg.com`, `jsdelivr.net`, `cdnjs`) in HTML or JS. Bundle third-party libraries like `peerjs.min.js` locally and reference them via relative paths.
 4. **Loop Prevention & Drift Tolerance**: Remote playback commands applied in `content.js` must engage an `isRemoteAction` lock (`350ms` minimum; `650ms` on Netflix) so programmatic `play()`, `pause()`, `currentTime`, `playbackRate`, and Spotify clicks do not re-broadcast back to peers. Ignore tiny timestamp drift `<= 0.6` seconds to avoid stuttering.
 5. **Top-Frame UI Isolation**: Never inject `#wt-drawer-host`, `#wt-drawer-container`, `#wt-mini-dock`, `#wt-unread-badge`, `#wt-emoji-layer`, or `#wt-live-captions` inside child iframes (`window !== window.top`).
