@@ -9,10 +9,7 @@
   const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
   const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync';
   const STORAGE_KEY_CHAT_SOUND_MUTED = 'wt_chat_sound_muted';
-  const STORAGE_KEY_GIPHY_API = 'wt_giphy_api_key';
-  const STORAGE_KEY_RECENT_GIFS = 'wt_recent_gifs';
   const MAX_GIF_FILE_BYTES = 2.5 * 1024 * 1024;
-  const MAX_RECENT_GIFS = 12;
   const GOOGLE_STUN_SERVER = { urls: 'stun:stun.l.google.com:19302' };
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
@@ -109,22 +106,7 @@
   const emojiBarEl = document.getElementById('emoji-bar');
   const chatForm = document.getElementById('chat-form');
   const gifPickerBtn = document.getElementById('gif-picker-btn');
-  const gifPopoverEl = document.getElementById('gif-popover');
-  const gifUploadBtn = document.getElementById('gif-upload-btn');
-  const gifKeyToggleBtn = document.getElementById('gif-key-toggle-btn');
-  const gifPopoverCloseBtn = document.getElementById('gif-popover-close-btn');
-  const gifFileInput = document.getElementById('gif-file-input');
-  const gifKeyRowEl = document.getElementById('gif-key-row');
-  const gifApiKeyInput = document.getElementById('gif-api-key-input');
-  const gifKeySaveBtn = document.getElementById('gif-key-save-btn');
-  const gifUrlInput = document.getElementById('gif-url-input');
-  const gifUrlSendBtn = document.getElementById('gif-url-send-btn');
-  const gifUrlPreviewWrapEl = document.getElementById('gif-url-preview-wrap');
-  const gifUrlPreviewEl = document.getElementById('gif-url-preview');
-  const gifSearchForm = document.getElementById('gif-search-form');
-  const gifSearchInput = document.getElementById('gif-search-input');
-  const gifGridStatusEl = document.getElementById('gif-grid-status');
-  const gifGridEl = document.getElementById('gif-grid');
+  const gifKeyboardHintEl = document.getElementById('gif-keyboard-hint');
   const chatInput = document.getElementById('chat-input');
   const chatSendBtn = document.getElementById('chat-send-btn');
   const chatSoundBtn = document.getElementById('chat-sound-btn');
@@ -150,9 +132,6 @@
   let hasAutoCollapsedOnConnect = false;
   let parentReqCounter = 0;
   let lastSharedVideoUrl = '';
-  let giphyApiKey = '';
-  /** @type {string[]} */
-  let recentGifUrls = [];
 
   /** @type {Map<string, (response: any) => void>} */
   const pendingParentRequests = new Map();
@@ -379,13 +358,13 @@
     if (gifPickerBtn) {
       gifPickerBtn.disabled = !canChat;
     }
-    if (!canChat && typeof closeGifPopover === 'function') {
-      closeGifPopover();
+    if (!canChat) {
+      hideGifKeyboardHint();
     }
     chatInput.disabled = !canChat;
     chatSendBtn.disabled = !canChat;
     chatInput.placeholder = canChat
-      ? 'Message or paste GIF...'
+      ? 'Message or Win + . for GIF...'
       : role === 'host'
         ? 'Waiting for peer...'
         : 'Connect to chat...';
@@ -3270,157 +3249,30 @@
     syncActivityTextEl.textContent = `You synced · ${formatDuration(state.currentTime)}`;
   }
 
-  function recordRecentGif(gifUrl) {
-    if (!/^https?:\/\//i.test(gifUrl)) {
+  function hideGifKeyboardHint() {
+    if (!gifKeyboardHintEl || !gifPickerBtn) {
       return;
     }
-    recentGifUrls = [gifUrl, ...recentGifUrls.filter((item) => item !== gifUrl)].slice(0, MAX_RECENT_GIFS);
-    chrome.storage.local.set({ [STORAGE_KEY_RECENT_GIFS]: recentGifUrls }).catch(() => {});
-  }
-
-  function renderGifGrid(items, emptyMessage) {
-    if (!gifGridEl || !gifGridStatusEl) {
-      return;
-    }
-    gifGridEl.textContent = '';
-    if (!Array.isArray(items) || items.length === 0) {
-      gifGridStatusEl.textContent = emptyMessage;
-      return;
-    }
-    gifGridStatusEl.textContent = 'Click a GIF to send:';
-    for (const item of items) {
-      const sendUrl = isSafeGifSrc(item.url) ? item.url : '';
-      const previewUrl = isSafeGifSrc(item.previewUrl || item.url) ? item.previewUrl || item.url : sendUrl;
-      if (!sendUrl) {
-        continue;
-      }
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.className = 'gif-tile';
-      tile.title = item.title || 'Send GIF';
-
-      const img = document.createElement('img');
-      img.src = previewUrl;
-      img.alt = item.title || 'GIF';
-      img.loading = 'lazy';
-      tile.appendChild(img);
-
-      tile.addEventListener('click', () => {
-        sendGifMessage(sendUrl, { alt: item.title || 'GIF' });
-      });
-
-      gifGridEl.appendChild(tile);
-    }
-  }
-
-  function renderRecentGifs() {
-    const items = recentGifUrls.map((url) => ({ url, previewUrl: url, title: 'Recent GIF' }));
-    renderGifGrid(
-      items,
-      giphyApiKey
-        ? 'Search GIPHY above, paste a GIF URL, or upload a .gif file.'
-        : 'Paste a GIF URL, press Win + . / Ctrl+V in chat, upload a .gif, or click Key to add a free GIPHY key.'
-    );
-  }
-
-  async function searchGiphyGifs(rawQuery = '') {
-    if (!gifGridStatusEl || !gifGridEl) {
-      return;
-    }
-    if (!giphyApiKey) {
-      if (gifKeyRowEl) {
-        gifKeyRowEl.classList.remove('hidden');
-      }
-      if (gifKeyToggleBtn) {
-        gifKeyToggleBtn.setAttribute('aria-expanded', 'true');
-      }
-      gifGridStatusEl.textContent = 'Enter a free GIPHY API key above to search GIFs, or paste/upload any GIF.';
-      return;
-    }
-
-    const query = rawQuery.trim();
-    gifGridStatusEl.textContent = query ? `Searching "${query}"...` : 'Loading trending GIFs...';
-    gifGridEl.textContent = '';
-
-    try {
-      const endpoint = query
-        ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyApiKey)}&q=${encodeURIComponent(query)}&limit=12&rating=pg-13`
-        : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyApiKey)}&limit=12&rating=pg-13`;
-      const resp = await fetch(endpoint);
-      if (!resp.ok) {
-        throw new Error(`GIPHY returned HTTP ${resp.status}`);
-      }
-      const json = await resp.json();
-      const results = Array.isArray(json?.data)
-        ? json.data
-            .map((entry) => ({
-              url: entry?.images?.fixed_height?.url || entry?.images?.original?.url || '',
-              previewUrl:
-                entry?.images?.fixed_height_small?.url ||
-                entry?.images?.fixed_width_small?.url ||
-                entry?.images?.fixed_height?.url ||
-                '',
-              title: entry?.title || 'GIPHY GIF',
-            }))
-            .filter((item) => Boolean(item.url))
-        : [];
-      renderGifGrid(results, 'No GIFs matched your search. Try another word or paste a GIF URL.');
-    } catch (err) {
-      gifGridStatusEl.textContent =
-        err && err.message ? `GIPHY search failed: ${err.message}` : 'Could not load GIPHY GIFs.';
-    }
-  }
-
-  function updateGifUrlPreview(rawUrl) {
-    if (!gifUrlPreviewWrapEl || !gifUrlPreviewEl) {
-      return;
-    }
-    const normalized = normalizeGifUrl(rawUrl);
-    if (!normalized) {
-      gifUrlPreviewEl.removeAttribute('src');
-      gifUrlPreviewWrapEl.classList.add('hidden');
-      return;
-    }
-    gifUrlPreviewEl.src = normalized;
-    gifUrlPreviewWrapEl.classList.remove('hidden');
-  }
-
-  function openGifPopover() {
-    if (!gifPopoverEl || !gifPickerBtn || getOpenConnections().length === 0) {
-      return;
-    }
-    gifPopoverEl.classList.remove('hidden');
-    gifPickerBtn.setAttribute('aria-expanded', 'true');
-    gifPickerBtn.classList.add('is-active');
-    if (giphyApiKey && gifSearchInput && !gifSearchInput.value.trim()) {
-      searchGiphyGifs('');
-    } else if (!gifGridEl || gifGridEl.children.length === 0) {
-      renderRecentGifs();
-    }
-    if (giphyApiKey && gifSearchInput) {
-      gifSearchInput.focus();
-    } else if (gifUrlInput) {
-      gifUrlInput.focus();
-    }
-  }
-
-  function closeGifPopover() {
-    if (!gifPopoverEl || !gifPickerBtn) {
-      return;
-    }
-    gifPopoverEl.classList.add('hidden');
+    gifKeyboardHintEl.classList.add('hidden');
     gifPickerBtn.setAttribute('aria-expanded', 'false');
     gifPickerBtn.classList.remove('is-active');
   }
 
-  function toggleGifPopover() {
-    if (!gifPopoverEl) {
+  function toggleGifKeyboardHint() {
+    if (!gifKeyboardHintEl || !gifPickerBtn || getOpenConnections().length === 0) {
       return;
     }
-    if (gifPopoverEl.classList.contains('hidden')) {
-      openGifPopover();
-    } else {
-      closeGifPopover();
+    const willShow = gifKeyboardHintEl.classList.contains('hidden');
+    gifKeyboardHintEl.classList.toggle('hidden', !willShow);
+    gifPickerBtn.setAttribute('aria-expanded', String(willShow));
+    gifPickerBtn.classList.toggle('is-active', willShow);
+    chatInput.focus();
+    if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.show === 'function') {
+      try {
+        navigator.virtualKeyboard.show();
+      } catch (_err) {
+        // Ignore if virtual keyboard API is not applicable on desktop.
+      }
     }
   }
 
@@ -3431,7 +3283,7 @@
     }
     const safeUrl = isSafeGifSrc(gifUrl) ? gifUrl.trim() : '';
     if (!safeUrl) {
-      showAlert('Please choose or paste a valid GIF URL or image file.', 'info');
+      showAlert('Please paste a valid GIF from your keyboard.', 'info');
       return false;
     }
 
@@ -3459,13 +3311,8 @@
       timestamp,
       isSelf: true,
     });
-    recordRecentGif(safeUrl);
 
-    if (gifUrlInput) {
-      gifUrlInput.value = '';
-      updateGifUrlPreview('');
-    }
-    closeGifPopover();
+    hideGifKeyboardHint();
     chatInput.focus();
     return true;
   }
@@ -3553,8 +3400,6 @@
         STORAGE_KEY_SARVAM_API,
         STORAGE_KEY_AUTO_SYNC,
         STORAGE_KEY_CHAT_SOUND_MUTED,
-        STORAGE_KEY_GIPHY_API,
-        STORAGE_KEY_RECENT_GIFS,
       ]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
@@ -3576,17 +3421,6 @@
       }
       if (typeof stored[STORAGE_KEY_CHAT_SOUND_MUTED] === 'boolean') {
         isChatSoundMuted = stored[STORAGE_KEY_CHAT_SOUND_MUTED];
-      }
-      if (typeof stored[STORAGE_KEY_GIPHY_API] === 'string') {
-        giphyApiKey = stored[STORAGE_KEY_GIPHY_API].trim();
-        if (gifApiKeyInput) {
-          gifApiKeyInput.value = giphyApiKey;
-        }
-      }
-      if (Array.isArray(stored[STORAGE_KEY_RECENT_GIFS])) {
-        recentGifUrls = stored[STORAGE_KEY_RECENT_GIFS]
-          .filter((item) => typeof item === 'string' && /^https?:\/\//i.test(item))
-          .slice(0, MAX_RECENT_GIFS);
       }
     } catch (_err) {
       // Fallback to defaults.
@@ -3762,85 +3596,13 @@
   }
 
   if (gifPickerBtn) {
-    gifPickerBtn.addEventListener('click', toggleGifPopover);
-  }
-  if (gifPopoverCloseBtn) {
-    gifPopoverCloseBtn.addEventListener('click', closeGifPopover);
+    gifPickerBtn.addEventListener('click', toggleGifKeyboardHint);
   }
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && gifPopoverEl && !gifPopoverEl.classList.contains('hidden')) {
-      closeGifPopover();
+    if (event.key === 'Escape' && gifKeyboardHintEl && !gifKeyboardHintEl.classList.contains('hidden')) {
+      hideGifKeyboardHint();
     }
   });
-  if (gifUploadBtn && gifFileInput) {
-    gifUploadBtn.addEventListener('click', () => {
-      gifFileInput.value = '';
-      gifFileInput.click();
-    });
-    gifFileInput.addEventListener('change', () => {
-      const file = gifFileInput.files && gifFileInput.files[0];
-      if (file) {
-        handleGifFile(file);
-      }
-    });
-  }
-  if (gifKeyToggleBtn && gifKeyRowEl) {
-    gifKeyToggleBtn.addEventListener('click', () => {
-      const hidden = gifKeyRowEl.classList.toggle('hidden');
-      gifKeyToggleBtn.setAttribute('aria-expanded', String(!hidden));
-      if (!hidden && gifApiKeyInput) {
-        gifApiKeyInput.focus();
-      }
-    });
-  }
-  if (gifKeySaveBtn && gifApiKeyInput) {
-    gifKeySaveBtn.addEventListener('click', () => {
-      giphyApiKey = gifApiKeyInput.value.trim();
-      chrome.storage.local.set({ [STORAGE_KEY_GIPHY_API]: giphyApiKey }).catch(() => {});
-      if (gifKeyRowEl) {
-        gifKeyRowEl.classList.add('hidden');
-      }
-      if (gifKeyToggleBtn) {
-        gifKeyToggleBtn.setAttribute('aria-expanded', 'false');
-      }
-      if (giphyApiKey) {
-        searchGiphyGifs(gifSearchInput ? gifSearchInput.value : '');
-      } else {
-        renderRecentGifs();
-      }
-    });
-  }
-  if (gifUrlInput) {
-    gifUrlInput.addEventListener('input', () => {
-      updateGifUrlPreview(gifUrlInput.value);
-    });
-    gifUrlInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        const normalized = normalizeGifUrl(gifUrlInput.value);
-        if (normalized) {
-          sendGifMessage(normalized);
-        }
-      }
-    });
-  }
-  if (gifUrlSendBtn && gifUrlInput) {
-    gifUrlSendBtn.addEventListener('click', () => {
-      const normalized = normalizeGifUrl(gifUrlInput.value);
-      if (!normalized) {
-        showAlert('Enter a valid https:// GIF or image URL.', 'info');
-        gifUrlInput.focus();
-        return;
-      }
-      sendGifMessage(normalized);
-    });
-  }
-  if (gifSearchForm && gifSearchInput) {
-    gifSearchForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      searchGiphyGifs(gifSearchInput.value);
-    });
-  }
 
   function handleChatPasteEvent(event) {
     const clipboardData = event.clipboardData;
@@ -3883,12 +3645,7 @@
 
   chatInput.addEventListener('paste', handleChatPasteEvent);
   if (chatPanelEl) {
-    chatPanelEl.addEventListener('paste', (event) => {
-      if (event.target === gifUrlInput || event.target === gifSearchInput || event.target === gifApiKeyInput) {
-        return;
-      }
-      handleChatPasteEvent(event);
-    });
+    chatPanelEl.addEventListener('paste', handleChatPasteEvent);
     chatPanelEl.addEventListener('dragover', (event) => {
       if (getOpenConnections().length === 0) {
         return;

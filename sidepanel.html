@@ -442,103 +442,6 @@
           </div>
         </div>
 
-        <!-- GIF Picker Popover -->
-        <div
-          id="gif-popover"
-          class="gif-popover hidden"
-          role="dialog"
-          aria-label="Send a GIF"
-        >
-          <div class="gif-popover-header">
-            <span class="gif-popover-title">Send a GIF</span>
-            <div class="gif-popover-actions">
-              <button
-                id="gif-upload-btn"
-                class="btn btn-secondary btn-xxs"
-                type="button"
-                title="Upload a .gif or image file from your device"
-              >
-                Upload
-              </button>
-              <button
-                id="gif-key-toggle-btn"
-                class="btn btn-ghost btn-xxs"
-                type="button"
-                title="Configure optional GIPHY API key for live GIF search"
-                aria-expanded="false"
-                aria-controls="gif-key-row"
-              >
-                Key
-              </button>
-              <button
-                id="gif-popover-close-btn"
-                class="icon-btn gif-close-btn"
-                type="button"
-                aria-label="Close GIF picker"
-              >
-                &times;
-              </button>
-            </div>
-          </div>
-
-          <input
-            id="gif-file-input"
-            type="file"
-            accept="image/gif,image/webp,image/png,image/jpeg"
-            hidden
-          />
-
-          <div id="gif-key-row" class="gif-key-row hidden">
-            <input
-              id="gif-api-key-input"
-              class="text-input input-compact"
-              type="password"
-              placeholder="Optional GIPHY API key"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button id="gif-key-save-btn" class="btn btn-primary btn-xxs" type="button">
-              Save
-            </button>
-          </div>
-
-          <div class="gif-url-row">
-            <input
-              id="gif-url-input"
-              class="text-input input-compact"
-              type="url"
-              placeholder="Paste GIF URL (Tenor, GIPHY, .gif)..."
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button id="gif-url-send-btn" class="btn btn-primary btn-xxs" type="button">
-              Send
-            </button>
-          </div>
-
-          <div id="gif-url-preview-wrap" class="gif-url-preview-wrap hidden">
-            <img id="gif-url-preview" class="gif-url-preview" alt="GIF preview" />
-          </div>
-
-          <form id="gif-search-form" class="gif-search-row" novalidate>
-            <input
-              id="gif-search-input"
-              class="text-input input-compact"
-              type="search"
-              placeholder="Search GIPHY (needs free key)..."
-              autocomplete="off"
-            />
-            <button id="gif-search-btn" class="btn btn-secondary btn-xxs" type="submit">
-              Search
-            </button>
-          </form>
-
-          <div id="gif-grid-status" class="gif-grid-status">
-            Paste a GIF URL, press Win + . / Ctrl+V in chat, or upload a .gif file.
-          </div>
-          <div id="gif-grid" class="gif-grid" role="list"></div>
-        </div>
-
         <!-- Bottom Bar: Emoji Reactions + Chat Composer -->
         <div class="chat-bottom-bar">
           <div id="emoji-bar" class="emoji-bar" role="group" aria-label="Emoji reactions">
@@ -552,14 +455,18 @@
             <button class="emoji-btn" type="button" data-emoji="🍿" title="React 🍿">🍿</button>
           </div>
 
+          <div id="gif-keyboard-hint" class="gif-keyboard-hint hidden" role="note">
+            <span>Press <strong>Win + .</strong> (Windows) or <strong>Ctrl + Cmd + Space</strong> (Mac) to open your keyboard GIF picker — no API key or link needed.</span>
+          </div>
+
           <form id="chat-form" class="chat-composer" novalidate>
             <button
               id="gif-picker-btn"
               class="btn btn-secondary btn-xxs gif-picker-btn"
               type="button"
-              title="Send a GIF (paste, upload, or search)"
+              title="Send GIFs using your keyboard (Win + . on Windows, Ctrl + Cmd + Space on Mac) — no API key or link needed"
               aria-expanded="false"
-              aria-controls="gif-popover"
+              aria-controls="gif-keyboard-hint"
               disabled
             >
               GIF
