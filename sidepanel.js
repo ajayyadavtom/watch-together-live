@@ -3191,14 +3191,6 @@
       return;
     }
 
-    const extractedGif = extractGifUrlFromText(text);
-    if (extractedGif) {
-      sendGifMessage(extractedGif.gifUrl, { caption: extractedGif.captionText });
-      chatInput.value = '';
-      chatInput.focus();
-      return;
-    }
-
     const id = generateMessageId();
     const timestamp = Date.now();
     const payload = {
@@ -3425,83 +3417,19 @@
   }
 
   if (gifPickerBtn) {
-    gifPickerBtn.addEventListener('click', toggleGifKeyboardHint);
+    gifPickerBtn.addEventListener('click', toggleGifPicker);
+  }
+  if (gifPickerPanelEl) {
+    gifPickerPanelEl.addEventListener('click', (event) => {
+      const option = event.target && event.target.closest ? event.target.closest('[data-gif-id]') : null;
+      if (option) sendGifMessage(option.getAttribute('data-gif-id'));
+    });
   }
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && gifKeyboardHintEl && !gifKeyboardHintEl.classList.contains('hidden')) {
-      hideGifKeyboardHint();
+    if (event.key === 'Escape' && gifPickerPanelEl && !gifPickerPanelEl.classList.contains('hidden')) {
+      hideGifPicker();
     }
   });
-
-  function handleChatPasteEvent(event) {
-    const clipboardData = event.clipboardData;
-    if (!clipboardData || getOpenConnections().length === 0) {
-      return;
-    }
-    const html = clipboardData.getData('text/html');
-    const htmlGifUrl = extractGifFromClipboardHtml(html);
-    if (htmlGifUrl) {
-      event.preventDefault();
-      sendGifMessage(htmlGifUrl);
-      return;
-    }
-
-    const files = clipboardData.files;
-    if (files && files.length > 0) {
-      for (const file of files) {
-        if (file && (/^image\//i.test(file.type) || /\.(?:gif|webp|png|jpe?g)$/i.test(file.name || ''))) {
-          event.preventDefault();
-          handleGifFile(file);
-          return;
-        }
-      }
-    }
-
-    const items = clipboardData.items;
-    if (items) {
-      for (const item of items) {
-        if (item.kind === 'file' && /^image\//i.test(item.type)) {
-          const blob = item.getAsFile();
-          if (blob) {
-            event.preventDefault();
-            handleGifFile(blob);
-            return;
-          }
-        }
-      }
-    }
-  }
-
-  chatInput.addEventListener('paste', handleChatPasteEvent);
-  if (chatPanelEl) {
-    chatPanelEl.addEventListener('paste', handleChatPasteEvent);
-    chatPanelEl.addEventListener('dragover', (event) => {
-      if (getOpenConnections().length === 0) {
-        return;
-      }
-      if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files')) {
-        event.preventDefault();
-        chatPanelEl.classList.add('is-drag-over');
-      }
-    });
-    chatPanelEl.addEventListener('dragleave', (event) => {
-      if (!chatPanelEl.contains(event.relatedTarget)) {
-        chatPanelEl.classList.remove('is-drag-over');
-      }
-    });
-    chatPanelEl.addEventListener('drop', (event) => {
-      chatPanelEl.classList.remove('is-drag-over');
-      if (getOpenConnections().length === 0) {
-        return;
-      }
-      const files = event.dataTransfer && event.dataTransfer.files;
-      if (files && files.length > 0) {
-        event.preventDefault();
-        handleGifFile(files[0]);
-      }
-    });
-  }
-
   displayNameInput.addEventListener('change', () => {
     persistDisplayName(displayNameInput.value);
   });
