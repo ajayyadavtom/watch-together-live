@@ -3574,6 +3574,83 @@
       if (option) sendGifMessage(option.getAttribute('data-gif-id'));
     });
   }
+  function isTextEntryElement(el) {
+    if (!el || !(el instanceof HTMLElement)) {
+      return false;
+    }
+    if (el.isContentEditable) {
+      return true;
+    }
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA') {
+      return !el.disabled && !el.readOnly;
+    }
+    if (tag === 'INPUT') {
+      if (el.disabled || el.readOnly) {
+        return false;
+      }
+      const type = String(el.type || 'text').toLowerCase();
+      return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'].includes(type);
+    }
+    return false;
+  }
+
+  let lastFocusedTextEntryEl = null;
+  let lastReportedTypingActive = false;
+  let typingFocusOutTimer = null;
+
+  function reportDrawerTypingState(active) {
+    if (!isEmbeddedInDrawer) {
+      return;
+    }
+    const next = Boolean(active) && !isDrawerCollapsed;
+    if (next === lastReportedTypingActive) {
+      return;
+    }
+    lastReportedTypingActive = next;
+    postToParentDrawer({ type: 'DRAWER_TYPING_STATE', active: next });
+  }
+
+  document.addEventListener('focusin', (event) => {
+    if (typingFocusOutTimer) {
+      clearTimeout(typingFocusOutTimer);
+      typingFocusOutTimer = null;
+    }
+    const target = event.target;
+    if (isTextEntryElement(target)) {
+      lastFocusedTextEntryEl = target;
+      reportDrawerTypingState(true);
+    } else {
+      reportDrawerTypingState(false);
+    }
+  });
+
+  document.addEventListener('focusout', () => {
+    if (typingFocusOutTimer) {
+      clearTimeout(typingFocusOutTimer);
+    }
+    // Clear typing lock only when focus moves to a non-input element inside the drawer;
+    // when focus jumps out to the parent page, keep lock armed unless user clicked host page.
+    typingFocusOutTimer = setTimeout(() => {
+      typingFocusOutTimer = null;
+      const activeEl = document.activeElement;
+      if (isTextEntryElement(activeEl)) {
+        lastFocusedTextEntryEl = activeEl;
+        reportDrawerTypingState(true);
+      } else if (document.hasFocus()) {
+        lastFocusedTextEntryEl = null;
+        reportDrawerTypingState(false);
+      }
+    }, 40);
+  });
+
+  window.addEventListener('focus', () => {
+    if (isTextEntryElement(document.activeElement)) {
+      lastFocusedTextEntryEl = document.activeElement;
+      reportDrawerTypingState(true);
+    }
+  });
+
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && gifPickerPanelEl && !gifPickerPanelEl.classList.contains('hidden')) {
       hideGifPicker();
@@ -3694,10 +3771,45 @@
     }
     if (data.type === 'DRAWER_STATE') {
       isDrawerCollapsed = Boolean(data.collapsed);
+      if (isDrawerCollapsed) {
+        if (typingFocusOutTimer) {
+          clearTimeout(typingFocusOutTimer);
+          typingFocusOutTimer = null;
+        }
+        lastFocusedTextEntryEl = null;
+        lastReportedTypingActive = false;
+      } else if (isTextEntryElement(document.activeElement)) {
+        lastFocusedTextEntryEl = document.activeElement;
+        reportDrawerTypingState(true);
+      }
       notifyHostDockRoomState();
       if (!isDrawerCollapsed) {
         flushPendingSeenReceipts();
         resumeCallMediaPlayback();
+      }
+      return;
+    }
+    if (data.type === 'HOST_TYPING_UNLOCKED') {
+      if (typingFocusOutTimer) {
+        clearTimeout(typingFocusOutTimer);
+        typingFocusOutTimer = null;
+      }
+      lastFocusedTextEntryEl = null;
+      lastReportedTypingActive = false;
+      return;
+    }
+    if (data.type === 'RESTORE_INPUT_FOCUS') {
+      if (
+        !isDrawerCollapsed &&
+        lastFocusedTextEntryEl &&
+        document.contains(lastFocusedTextEntryEl) &&
+        !lastFocusedTextEntryEl.disabled
+      ) {
+        try {
+          lastFocusedTextEntryEl.focus({ preventScroll: true });
+        } catch (_err) {
+          lastFocusedTextEntryEl.focus();
+        }
       }
       return;
     }

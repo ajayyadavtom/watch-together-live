@@ -91,6 +91,9 @@
   let hostRingtoneTimer = null;
   let hostRingtoneAudio = null;
   let isDrawerCollapsed = true;
+  let isDrawerTypingActive = false;
+  let lastHostInteractionAt = 0;
+  let pendingFocusRestore = false;
   let unreadCount = 0;
   let myTabId = null;
   let ghostTopRatio = 0.5;
@@ -1630,6 +1633,104 @@
     }
   }
 
+  function isAltWToggleShortcut(event) {
+    return Boolean(
+      event &&
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.code === 'KeyW' || String(event.key || '').toLowerCase() === 'w')
+    );
+  }
+
+  function isEventInsideDrawerHost(event) {
+    if (!drawerHost || !event) {
+      return false;
+    }
+    if (typeof event.composedPath === 'function' && event.composedPath().includes(drawerHost)) {
+      return true;
+    }
+    const target = event.target;
+    return Boolean(target instanceof Node && drawerHost.contains(target));
+  }
+
+  function syncNetflixTypingGuard(active) {
+    if (!IS_TOP_FRAME || !isNetflixHost()) {
+      return;
+    }
+    try {
+      window.postMessage(
+        {
+          source: NETFLIX_CONTENT_SOURCE,
+          type: 'NETFLIX_TYPING_GUARD',
+          active: Boolean(active),
+        },
+        window.location.origin
+      );
+    } catch (_err) {
+      // Ignore postMessage failures during navigation.
+    }
+  }
+
+  function setDrawerTypingActive(active) {
+    const next = Boolean(active) && !isDrawerCollapsed;
+    if (isDrawerTypingActive === next) {
+      if (next) {
+        syncNetflixTypingGuard(true);
+      }
+      return;
+    }
+    isDrawerTypingActive = next;
+    syncNetflixTypingGuard(isDrawerTypingActive);
+  }
+
+  function restoreDrawerInputFocus() {
+    if (!IS_TOP_FRAME || isDrawerCollapsed || !isDrawerTypingActive || !drawerIframe) {
+      return;
+    }
+    if (Date.now() - lastHostInteractionAt <= 250) {
+      setDrawerTypingActive(false);
+      return;
+    }
+    if (pendingFocusRestore) {
+      return;
+    }
+    pendingFocusRestore = true;
+    queueMicrotask(() => {
+      pendingFocusRestore = false;
+      if (isDrawerCollapsed || !isDrawerTypingActive || !drawerIframe) {
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        activeEl !== drawerIframe &&
+        activeEl instanceof HTMLElement &&
+        (!drawerHost || !drawerHost.contains(activeEl))
+      ) {
+        try {
+          activeEl.blur();
+        } catch (_err) {
+          // Ignore blur errors.
+        }
+      }
+      try {
+        drawerIframe.focus({ preventScroll: true });
+      } catch (_err) {
+        try {
+          drawerIframe.focus();
+        } catch (_fallbackErr) {
+          // Ignore focus errors.
+        }
+      }
+      postMessageToIframe({
+        source: 'wt-drawer-host',
+        type: 'RESTORE_INPUT_FOCUS',
+      });
+    });
+  }
+
   function updateUnreadBadgeUI() {
     if (miniDock) {
       miniDock.classList.toggle('wt-dock-has-unread', isDrawerCollapsed && unreadCount > 0);
@@ -1870,6 +1971,15 @@
         }
         updateUnreadBadgeUI();
         hideIncomingCallToast({ keepCallerState: true });
+      }
+    }
+    if (isDrawerCollapsed) {
+      setDrawerTypingActive(false);
+    } else if (changed && drawerIframe) {
+      try {
+        drawerIframe.focus({ preventScroll: true });
+      } catch (_err) {
+        // Ignore focus errors while opening drawer.
       }
     }
     if (persist && changed) {
@@ -2747,18 +2857,23 @@
       return;
     }
 
-    // Main-world Netflix bridge responses (same origin & same window).
+    // Main-world Netflix bridge messages (same origin & same window).
     if (
       IS_TOP_FRAME &&
       event.source === window &&
       event.origin === window.location.origin &&
-      data.source === NETFLIX_BRIDGE_SOURCE &&
-      data.requestId
+      data.source === NETFLIX_BRIDGE_SOURCE
     ) {
-      const resolver = pendingNetflixRequests.get(data.requestId);
-      if (resolver) {
-        pendingNetflixRequests.delete(data.requestId);
-        resolver(data.payload || null);
+      if (data.type === 'NETFLIX_FOCUS_STOLEN') {
+        restoreDrawerInputFocus();
+        return;
+      }
+      if (data.requestId) {
+        const resolver = pendingNetflixRequests.get(data.requestId);
+        if (resolver) {
+          pendingNetflixRequests.delete(data.requestId);
+          resolver(data.payload || null);
+        }
       }
       return;
     }
@@ -2779,6 +2894,12 @@
         type: 'DRAWER_STATE',
         collapsed: isDrawerCollapsed,
       });
+      syncNetflixTypingGuard(isDrawerTypingActive);
+      return;
+    }
+
+    if (data.type === 'DRAWER_TYPING_STATE') {
+      setDrawerTypingActive(Boolean(data.active));
       return;
     }
 
@@ -3126,18 +3247,59 @@
       }, 180);
     }
 
-    window.addEventListener('keydown', (event) => {
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.shiftKey &&
-        (event.code === 'KeyW' || String(event.key || '').toLowerCase() === 'w')
-      ) {
-        event.preventDefault();
-        toggleDrawer();
+    function handleHostTypingPointerDown(event) {
+      if (!drawerHost || isEventInsideDrawerHost(event)) {
+        return;
       }
-    });
+      lastHostInteractionAt = Date.now();
+      if (isDrawerTypingActive) {
+        setDrawerTypingActive(false);
+        postMessageToIframe({
+          source: 'wt-drawer-host',
+          type: 'HOST_TYPING_UNLOCKED',
+        });
+      }
+    }
+
+    function handleHostTypingKeyGuard(event) {
+      if (isAltWToggleShortcut(event)) {
+        if (event.type === 'keydown' && !event.repeat) {
+          event.preventDefault();
+          toggleDrawer();
+        }
+        return;
+      }
+      if (!isDrawerCollapsed && isDrawerTypingActive && !isEventInsideDrawerHost(event)) {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }
+    }
+
+    function handleHostTypingFocusIn(event) {
+      if (isDrawerCollapsed || !isDrawerTypingActive || isEventInsideDrawerHost(event)) {
+        return;
+      }
+      if (Date.now() - lastHostInteractionAt <= 250) {
+        setDrawerTypingActive(false);
+        return;
+      }
+      event.stopImmediatePropagation();
+      if (event.target && typeof event.target.blur === 'function') {
+        try {
+          event.target.blur();
+        } catch (_err) {
+          // Ignore blur errors.
+        }
+      }
+      restoreDrawerInputFocus();
+    }
+
+    window.addEventListener('pointerdown', handleHostTypingPointerDown, true);
+    window.addEventListener('mousedown', handleHostTypingPointerDown, true);
+    window.addEventListener('keydown', handleHostTypingKeyGuard, true);
+    window.addEventListener('keyup', handleHostTypingKeyGuard, true);
+    window.addEventListener('keypress', handleHostTypingKeyGuard, true);
+    window.addEventListener('focusin', handleHostTypingFocusIn, true);
 
     window.addEventListener('yt-navigate-finish', handlePageNavigation);
     window.addEventListener('popstate', handlePageNavigation);

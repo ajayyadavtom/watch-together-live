@@ -11,7 +11,119 @@
 
   const CONTENT_SOURCE = 'wt-content-netflix';
   const BRIDGE_SOURCE = 'wt-netflix-bridge';
+  const DRAWER_HOST_ID = 'wt-drawer-host';
   const DRIFT_TOLERANCE_SEC = 0.6;
+  const HOST_INTERACTION_GRACE_MS = 250;
+
+  let isDrawerTypingGuardActive = false;
+  let lastHostPointerDownAt = 0;
+
+  function isAltWToggleShortcut(event) {
+    return Boolean(
+      event &&
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.code === 'KeyW' || String(event.key || '').toLowerCase() === 'w')
+    );
+  }
+
+  function isEventInsideDrawerHost(event) {
+    if (!event) {
+      return false;
+    }
+    if (typeof event.composedPath === 'function') {
+      const path = event.composedPath();
+      for (const node of path) {
+        if (node && node.id === DRAWER_HOST_ID) {
+          return true;
+        }
+      }
+    }
+    const target = event.target;
+    if (target && typeof target.closest === 'function') {
+      return Boolean(target.closest(`#${DRAWER_HOST_ID}`));
+    }
+    return false;
+  }
+
+  function notifyHostFocusStolen() {
+    try {
+      window.postMessage(
+        {
+          source: BRIDGE_SOURCE,
+          type: 'NETFLIX_FOCUS_STOLEN',
+        },
+        window.location.origin
+      );
+    } catch (_err) {
+      // Ignore postMessage failures during navigation.
+    }
+  }
+
+  function reclaimStolenFocusIfTyping() {
+    if (!isDrawerTypingGuardActive || Date.now() - lastHostPointerDownAt <= HOST_INTERACTION_GRACE_MS) {
+      return;
+    }
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      activeEl !== document.documentElement &&
+      !isEventInsideDrawerHost({ target: activeEl })
+    ) {
+      try {
+        if (typeof activeEl.blur === 'function') {
+          activeEl.blur();
+        }
+      } catch (_err) {
+        // Ignore blur errors.
+      }
+      notifyHostFocusStolen();
+    }
+  }
+
+  function handleTypingPointerDown(event) {
+    if (!isEventInsideDrawerHost(event)) {
+      lastHostPointerDownAt = Date.now();
+      isDrawerTypingGuardActive = false;
+    }
+  }
+
+  function handleTypingKeyGuard(event) {
+    if (!isDrawerTypingGuardActive || isAltWToggleShortcut(event)) {
+      return;
+    }
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  }
+
+  function handleTypingFocusIn(event) {
+    if (!isDrawerTypingGuardActive || isEventInsideDrawerHost(event)) {
+      return;
+    }
+    if (Date.now() - lastHostPointerDownAt <= HOST_INTERACTION_GRACE_MS) {
+      isDrawerTypingGuardActive = false;
+      return;
+    }
+    event.stopImmediatePropagation();
+    try {
+      if (event.target && typeof event.target.blur === 'function') {
+        event.target.blur();
+      }
+    } catch (_err) {
+      // Ignore blur errors.
+    }
+    notifyHostFocusStolen();
+  }
+
+  window.addEventListener('pointerdown', handleTypingPointerDown, true);
+  window.addEventListener('mousedown', handleTypingPointerDown, true);
+  window.addEventListener('keydown', handleTypingKeyGuard, true);
+  window.addEventListener('keyup', handleTypingKeyGuard, true);
+  window.addEventListener('keypress', handleTypingKeyGuard, true);
+  window.addEventListener('focusin', handleTypingFocusIn, true);
 
   function getNetflixPlayerInfo() {
     try {
@@ -133,6 +245,10 @@
         }
       }
 
+      if (isDrawerTypingGuardActive) {
+        setTimeout(reclaimStolenFocusIfTyping, 0);
+      }
+
       return { ok: true };
     } catch (error) {
       return {
@@ -161,6 +277,11 @@
     }
     const data = event.data;
     if (!data || typeof data !== 'object' || data.source !== CONTENT_SOURCE) {
+      return;
+    }
+
+    if (data.type === 'NETFLIX_TYPING_GUARD') {
+      isDrawerTypingGuardActive = Boolean(data.active);
       return;
     }
 
