@@ -45,6 +45,7 @@ Because this extension is installed directly in Chrome (without the Chrome Web S
 5. **Calls, Reactions & Live Translation (Optional):**
    - **Voice / Video Call:** Click **Call** (use **Perm** if Chrome needs microphone/camera permission). For strict networks/firewalls, add free Metered TURN credentials in the gear (**Settings**) panel.
    - **Live Translate:** Enter your own [Sarvam AI](https://www.sarvam.ai/) API key, choose source/subtitle languages, and toggle **Live Translate** to stream translated captions from tab audio.
+   - **Chat GIFs:** Click **GIF** to choose one of the bundled Baahubali GIFs. No GIF API key or URL is needed.
 
 ---
 

@@ -365,12 +365,12 @@
       gifPickerBtn.disabled = !canChat;
     }
     if (!canChat) {
-      hideGifKeyboardHint();
+      hideGifPicker();
     }
     chatInput.disabled = !canChat;
     chatSendBtn.disabled = !canChat;
     chatInput.placeholder = canChat
-      ? 'Message or Win + . for GIF...'
+      ? 'Message...'
       : role === 'host'
         ? 'Waiting for peer...'
         : 'Connect to chat...';
