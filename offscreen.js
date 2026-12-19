@@ -13,21 +13,66 @@
   let sessionId = 0;
   let ringtoneCtx = null;
   let ringtoneTimer = null;
+  let ringtoneAudio = null;
+  let isRinging = false;
+  let notifyTimeout = null;
+
+  async function playNotifyChime() {
+    try {
+      const audio = new Audio(chrome.runtime.getURL('assets/notify.mp3'));
+      audio.volume = 0.85;
+      await audio.play();
+      return { ok: true, source: 'assets/notify.mp3' };
+    } catch (_err) {
+      const AudioCtx = self.AudioContext || self.webkitAudioContext;
+      if (!AudioCtx) {
+        return { ok: false };
+      }
+      try {
+        const ctx = new AudioCtx();
+        await ctx.resume().catch(() => {});
+        const now = ctx.currentTime;
+        const notes = [
+          { freq: 659.25, start: 0, dur: 0.12 },
+          { freq: 880, start: 0.1, dur: 0.18 },
+        ];
+        for (const note of notes) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(note.freq, now + note.start);
+          gain.gain.setValueAtTime(0.0001, now + note.start);
+          gain.gain.exponentialRampToValueAtTime(0.18, now + note.start + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + note.start);
+          osc.stop(now + note.start + note.dur + 0.02);
+        }
+        setTimeout(() => {
+          ctx.close().catch(() => {});
+        }, 450);
+        return { ok: true, source: 'synth' };
+      } catch (_ctxErr) {
+        return { ok: false };
+      }
+    }
+  }
 
   function playRingtonePulse(ctx) {
     if (!ctx || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const notes = [
-      { freq: 523.25, start: 0, dur: 0.16 },
-      { freq: 659.25, start: 0.2, dur: 0.2 },
+      { freq: 880, start: 0, dur: 0.16 },
+      { freq: 1174.66, start: 0.18, dur: 0.22 },
     ];
     for (const note of notes) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(note.freq, now + note.start);
       gain.gain.setValueAtTime(0.0001, now + note.start);
-      gain.gain.exponentialRampToValueAtTime(0.11, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.5, now + note.start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -36,10 +81,8 @@
     }
   }
 
-  async function startRingtone() {
-    if (ringtoneTimer) {
-      return { ok: true };
-    }
+  async function startFallbackSynthRingtone() {
+    if (ringtoneTimer) return { ok: true };
     const AudioCtx = self.AudioContext || self.webkitAudioContext;
     if (!AudioCtx) {
       return { ok: false, error: 'AudioContext unavailable' };
@@ -49,20 +92,59 @@
       await ringtoneCtx.resume().catch(() => {});
       playRingtonePulse(ringtoneCtx);
       ringtoneTimer = setInterval(() => {
-        if (!ringtoneCtx) return;
+        if (!isRinging || !ringtoneCtx) return;
         if (ringtoneCtx.state === 'suspended') {
           ringtoneCtx.resume().catch(() => {});
         }
         playRingtonePulse(ringtoneCtx);
-      }, 2400);
+      }, 2200);
       return { ok: true, state: ringtoneCtx.state };
     } catch (error) {
-      await stopRingtone();
       return { ok: false, error: error?.message || 'Unable to start ringtone' };
     }
   }
 
+  async function startRingtone() {
+    if (isRinging) {
+      return { ok: true };
+    }
+    isRinging = true;
+    try {
+      const audio = new Audio(chrome.runtime.getURL('ringtone.mp3'));
+      audio.loop = true;
+      audio.volume = 1.0;
+      ringtoneAudio = audio;
+      await audio.play();
+      if (!isRinging) {
+        audio.pause();
+        return { ok: true };
+      }
+      return { ok: true, source: 'ringtone.mp3' };
+    } catch (_audioErr) {
+      if (ringtoneAudio) {
+        try {
+          ringtoneAudio.pause();
+          ringtoneAudio.src = '';
+        } catch (_e) {}
+        ringtoneAudio = null;
+      }
+      if (!isRinging) {
+        return { ok: true };
+      }
+      return startFallbackSynthRingtone();
+    }
+  }
+
   async function stopRingtone() {
+    isRinging = false;
+    if (ringtoneAudio) {
+      try {
+        ringtoneAudio.pause();
+        ringtoneAudio.currentTime = 0;
+        ringtoneAudio.src = '';
+      } catch (_err) {}
+      ringtoneAudio = null;
+    }
     if (ringtoneTimer) {
       clearInterval(ringtoneTimer);
       ringtoneTimer = null;
@@ -255,7 +337,7 @@
       audioContext = null;
     }
     config = null;
-    return { ok: true, ringtoneActive: Boolean(ringtoneTimer) };
+    return { ok: true, ringtoneActive: isRinging };
   }
 
   async function updateConfig(nextConfig = {}) {
@@ -289,6 +371,29 @@
     if (message?.type === 'OFFSCREEN_RING_STOP') {
       stopRingtone().then(sendResponse);
       return true;
+    }
+    if (message?.type === 'OFFSCREEN_PLAY_NOTIFY') {
+      if (notifyTimeout) {
+        clearTimeout(notifyTimeout);
+      }
+      playNotifyChime().then((res) => {
+        notifyTimeout = setTimeout(() => {
+          notifyTimeout = null;
+          if (!stream && !isRinging) {
+            chrome.runtime.sendMessage({ type: 'OFFSCREEN_NOTIFY_DONE' }).catch(() => {});
+          }
+        }, 2500);
+        sendResponse(res);
+      });
+      return true;
+    }
+    if (message?.type === 'OFFSCREEN_GET_STATUS') {
+      sendResponse({
+        ok: true,
+        translationActive: Boolean(stream),
+        ringtoneActive: isRinging,
+      });
+      return false;
     }
     return false;
   });

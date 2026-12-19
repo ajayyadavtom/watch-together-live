@@ -1020,9 +1020,27 @@ body {
   color: var(--text-primary);
 }
 
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .chat-hint {
   font-size: 10.5px;
   color: var(--text-muted);
+}
+
+.chat-sound-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.chat-sound-btn.is-muted {
+  color: var(--text-muted);
+  opacity: 0.72;
 }
 
 .chat-messages {
@@ -1153,10 +1171,15 @@ body {
   line-height: 1.25;
   font-weight: 500;
   color: var(--text-secondary);
-  opacity: 0.85;
+  opacity: 0.88;
   text-align: right;
   padding: 1px 4px 0;
   user-select: none;
+}
+
+.chat-sent-label {
+  color: var(--text-muted);
+  opacity: 0.8;
 }
 
 /* Bottom Bar: Emoji Strip + Chat Composer */

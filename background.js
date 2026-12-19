@@ -487,6 +487,33 @@ async function startTranslation(message, sender) {
   return { ok: true };
 }
 
+async function playOffscreenMessageNotify() {
+  if (!chrome.offscreen) {
+    return { ok: false };
+  }
+  try {
+    await ensureOffscreenDocument();
+    const res = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_PLAY_NOTIFY' });
+    return res || { ok: true };
+  } catch (_err) {
+    return { ok: false };
+  }
+}
+
+async function cleanupOffscreenIfIdle() {
+  if (!chrome.offscreen?.hasDocument || !(await chrome.offscreen.hasDocument())) {
+    return;
+  }
+  try {
+    const status = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_GET_STATUS' });
+    if (!status?.translationActive && !status?.ringtoneActive) {
+      await chrome.offscreen.closeDocument().catch(() => {});
+    }
+  } catch (_err) {
+    // Offscreen page may already be closed.
+  }
+}
+
 async function startOffscreenRingtone() {
   if (!chrome.offscreen) {
     return { ok: false };
@@ -571,6 +598,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: true }));
     return true;
+  }
+
+  if (message.type === 'PLAY_MESSAGE_SOUND') {
+    playOffscreenMessageNotify()
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === 'OFFSCREEN_NOTIFY_DONE') {
+    cleanupOffscreenIfIdle().catch(() => {});
+    sendResponse({ ok: true });
+    return false;
   }
 
   if (message.type === 'WT_FRAME_MEDIA_DETECTED') {

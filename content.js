@@ -89,6 +89,7 @@
   let activeIncomingCallerName = '';
   let hostRingtoneCtx = null;
   let hostRingtoneTimer = null;
+  let hostRingtoneAudio = null;
   let isDrawerCollapsed = true;
   let unreadCount = 0;
   let myTabId = null;
@@ -1882,6 +1883,16 @@
   }
 
   function stopHostRingtone() {
+    if (hostRingtoneAudio) {
+      try {
+        hostRingtoneAudio.pause();
+        hostRingtoneAudio.currentTime = 0;
+        hostRingtoneAudio.src = '';
+      } catch (_err) {
+        // Ignore audio stop errors.
+      }
+      hostRingtoneAudio = null;
+    }
     if (hostRingtoneTimer) {
       clearInterval(hostRingtoneTimer);
       hostRingtoneTimer = null;
@@ -1902,16 +1913,16 @@
     }
     const now = ctx.currentTime;
     const notes = [
-      { freq: 523.25, start: 0, dur: 0.16 },
-      { freq: 659.25, start: 0.2, dur: 0.2 },
+      { freq: 880, start: 0, dur: 0.16 },
+      { freq: 1174.66, start: 0.18, dur: 0.22 },
     ];
     for (const note of notes) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(note.freq, now + note.start);
       gain.gain.setValueAtTime(0.0001, now + note.start);
-      gain.gain.exponentialRampToValueAtTime(0.07, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.45, now + note.start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -1921,6 +1932,28 @@
   }
 
   function startHostRingtone() {
+    if (hostRingtoneAudio || hostRingtoneTimer) {
+      return;
+    }
+    try {
+      const audio = new Audio(chrome.runtime.getURL('ringtone.mp3'));
+      audio.loop = true;
+      audio.volume = 1.0;
+      hostRingtoneAudio = audio;
+      audio.play().catch(() => {
+        if (hostRingtoneAudio === audio) {
+          hostRingtoneAudio = null;
+        }
+        startHostSynthRingtoneFallback();
+      });
+      return;
+    } catch (_err) {
+      hostRingtoneAudio = null;
+    }
+    startHostSynthRingtoneFallback();
+  }
+
+  function startHostSynthRingtoneFallback() {
     if (hostRingtoneTimer) {
       return;
     }
@@ -1948,7 +1981,7 @@
           hostRingtoneCtx.resume().catch(() => {});
         }
         playHostRingtonePulse(hostRingtoneCtx);
-      }, 2500);
+      }, 2200);
     } catch (_err) {
       stopHostRingtone();
     }
@@ -2768,8 +2801,16 @@
       if (!drawerHost || !document.contains(drawerHost)) {
         ensureDrawer();
       }
-      if (isDrawerCollapsed) {
+      if (isDrawerCollapsed || data.unread) {
         unreadCount += 1;
+        updateUnreadBadgeUI();
+      }
+      return;
+    }
+
+    if (data.type === 'CHAT_CLEAR_UNREAD') {
+      if (unreadCount !== 0) {
+        unreadCount = 0;
         updateUnreadBadgeUI();
       }
       return;

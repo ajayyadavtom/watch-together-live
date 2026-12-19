@@ -8,6 +8,7 @@
   const STORAGE_KEY_TURN = 'wt_turn_credentials';
   const STORAGE_KEY_SARVAM_API = 'wt_sarvam_api_key';
   const STORAGE_KEY_AUTO_SYNC = 'wt_auto_sync';
+  const STORAGE_KEY_CHAT_SOUND_MUTED = 'wt_chat_sound_muted';
   const GOOGLE_STUN_SERVER = { urls: 'stun:stun.l.google.com:19302' };
   const ROOM_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const PEER_ID_REGEX = /^[A-Za-z0-9]+(?:[ _-][A-Za-z0-9]+)*$/;
@@ -104,6 +105,7 @@
   const chatForm = document.getElementById('chat-form');
   const chatInput = document.getElementById('chat-input');
   const chatSendBtn = document.getElementById('chat-send-btn');
+  const chatSoundBtn = document.getElementById('chat-sound-btn');
 
   // Runtime State
   let peer = null;
@@ -164,7 +166,11 @@
 
   // Chat Seen Receipts State
   let latestSeenOutgoingIndex = -1;
+  let latestIncomingMessageId = null;
+  let isChatSoundMuted = false;
   let seenReceiptEl = null;
+  let sentReceiptEl = null;
+  let ringtoneAudioEl = null;
   const outgoingMessageOrder = [];
   /** @type {Map<string, HTMLElement>} */
   const outgoingMessageRows = new Map();
@@ -404,14 +410,108 @@
     return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   }
 
-  function isChatOpenAndVisible() {
+  function isChatActiveAndVisible() {
     if (document.hidden) {
+      return false;
+    }
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
       return false;
     }
     if (isEmbeddedInDrawer && isDrawerCollapsed) {
       return false;
     }
     return true;
+  }
+
+  function updateChatSoundBtnUI() {
+    if (!chatSoundBtn) {
+      return;
+    }
+    chatSoundBtn.classList.toggle('is-muted', isChatSoundMuted);
+    chatSoundBtn.setAttribute('aria-pressed', String(isChatSoundMuted));
+    const title = isChatSoundMuted
+      ? 'Unmute message notification sounds'
+      : 'Mute message notification sounds';
+    chatSoundBtn.title = title;
+    chatSoundBtn.setAttribute('aria-label', title);
+    const bellOn = chatSoundBtn.querySelector('.bell-icon-on');
+    const bellOff = chatSoundBtn.querySelector('.bell-icon-off');
+    if (bellOn) bellOn.classList.toggle('hidden', isChatSoundMuted);
+    if (bellOff) bellOff.classList.toggle('hidden', !isChatSoundMuted);
+  }
+
+  function playMessageSoundSynthFallback() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      return;
+    }
+    try {
+      const ctx = new AudioCtx();
+      ctx
+        .resume()
+        .then(() => {
+          if (ctx.state !== 'running') {
+            ctx.close().catch(() => {});
+            chrome.runtime.sendMessage({ type: 'PLAY_MESSAGE_SOUND' }).catch(() => {});
+            return;
+          }
+          const now = ctx.currentTime;
+          const notes = [
+            { freq: 659.25, start: 0, dur: 0.12 },
+            { freq: 880, start: 0.1, dur: 0.18 },
+          ];
+          for (const note of notes) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(note.freq, now + note.start);
+            gain.gain.setValueAtTime(0.0001, now + note.start);
+            gain.gain.exponentialRampToValueAtTime(0.18, now + note.start + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + note.start);
+            osc.stop(now + note.start + note.dur + 0.02);
+          }
+          setTimeout(() => {
+            ctx.close().catch(() => {});
+          }, 450);
+        })
+        .catch(() => {
+          ctx.close().catch(() => {});
+          chrome.runtime.sendMessage({ type: 'PLAY_MESSAGE_SOUND' }).catch(() => {});
+        });
+    } catch (_err) {
+      chrome.runtime.sendMessage({ type: 'PLAY_MESSAGE_SOUND' }).catch(() => {});
+    }
+  }
+
+  function playMessageSound() {
+    if (isChatSoundMuted) {
+      return;
+    }
+    try {
+      const notifyUrl = chrome.runtime.getURL('assets/notify.mp3');
+      const audio = new Audio(notifyUrl);
+      audio.volume = 0.85;
+      let handledError = false;
+      audio.addEventListener('error', () => {
+        if (handledError) return;
+        handledError = true;
+        playMessageSoundSynthFallback();
+      });
+      audio.play().catch((err) => {
+        if (handledError) return;
+        handledError = true;
+        if (err && err.name === 'NotAllowedError') {
+          chrome.runtime.sendMessage({ type: 'PLAY_MESSAGE_SOUND' }).catch(() => {});
+        } else {
+          playMessageSoundSynthFallback();
+        }
+      });
+    } catch (_err) {
+      playMessageSoundSynthFallback();
+    }
   }
 
   function sendChatSeenReceipt(conn, msgId) {
@@ -431,23 +531,48 @@
   }
 
   function flushPendingSeenReceipts() {
-    if (!isChatOpenAndVisible() || pendingSeenBySender.size === 0) {
+    if (!isChatActiveAndVisible()) {
       return;
     }
+    if (pendingSeenBySender.size === 0 && !latestIncomingMessageId) {
+      return;
+    }
+    postToParentDrawer({ type: 'CHAT_CLEAR_UNREAD' });
+    let sentAny = false;
     for (const [senderKey, pending] of pendingSeenBySender.entries()) {
       const targetEntry = pending.sourcePeerId ? connections.get(pending.sourcePeerId) : null;
       if (targetEntry && targetEntry.conn && targetEntry.conn.open) {
         if (sendChatSeenReceipt(targetEntry.conn, pending.id)) {
           pendingSeenBySender.delete(senderKey);
+          sentAny = true;
         }
       } else {
         const openConns = getOpenConnections();
         if (openConns.length > 0) {
           broadcastToPeers({ type: 'CHAT_SEEN', lastSeenId: pending.id });
           pendingSeenBySender.delete(senderKey);
+          sentAny = true;
         }
       }
     }
+    if (!sentAny && latestIncomingMessageId && getOpenConnections().length > 0) {
+      broadcastToPeers({ type: 'CHAT_SEEN', lastSeenId: latestIncomingMessageId });
+    }
+    if (pendingSeenBySender.size === 0) {
+      latestIncomingMessageId = null;
+    }
+  }
+
+  function updateLatestSentReceipt(rowEl) {
+    if (!rowEl) {
+      return;
+    }
+    if (!sentReceiptEl) {
+      sentReceiptEl = document.createElement('div');
+      sentReceiptEl.className = 'chat-seen-label chat-sent-label';
+      sentReceiptEl.textContent = 'Sent';
+    }
+    rowEl.appendChild(sentReceiptEl);
   }
 
   function updateOutgoingSeenReceipt(lastSeenId) {
@@ -463,6 +588,10 @@
 
     const wasNearBottom =
       chatMessagesEl.scrollHeight - chatMessagesEl.scrollTop - chatMessagesEl.clientHeight <= 48;
+
+    if (sentReceiptEl && sentReceiptEl.parentElement && idx >= outgoingMessageOrder.length - 1) {
+      sentReceiptEl.remove();
+    }
 
     if (!seenReceiptEl) {
       seenReceiptEl = document.createElement('div');
@@ -510,6 +639,7 @@
     if (isSelf && id) {
       outgoingMessageOrder.push(id);
       outgoingMessageRows.set(id, row);
+      updateLatestSentReceipt(row);
       if (outgoingMessageOrder.length > 500) {
         const droppedId = outgoingMessageOrder.shift();
         if (droppedId) {
@@ -637,6 +767,7 @@
     connections.clear();
     roomPeerNames = [];
     pendingSeenBySender.clear();
+    latestIncomingMessageId = null;
 
     if (peer) {
       try {
@@ -1258,6 +1389,16 @@
   }
 
   function stopRingtone() {
+    if (ringtoneAudioEl) {
+      try {
+        ringtoneAudioEl.pause();
+        ringtoneAudioEl.currentTime = 0;
+        ringtoneAudioEl.src = '';
+      } catch (_err) {
+        // Ignore audio stop errors.
+      }
+      ringtoneAudioEl = null;
+    }
     if (ringtoneTimer) {
       clearInterval(ringtoneTimer);
       ringtoneTimer = null;
@@ -1278,16 +1419,16 @@
     }
     const now = ctx.currentTime;
     const notes = [
-      { freq: 523.25, start: 0, dur: 0.16 },
-      { freq: 659.25, start: 0.2, dur: 0.2 },
+      { freq: 880, start: 0, dur: 0.16 },
+      { freq: 1174.66, start: 0.18, dur: 0.22 },
     ];
     for (const note of notes) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(note.freq, now + note.start);
       gain.gain.setValueAtTime(0.0001, now + note.start);
-      gain.gain.exponentialRampToValueAtTime(0.075, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.45, now + note.start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -1298,6 +1439,25 @@
 
   function startRingtone(callerName) {
     stopRingtone();
+    try {
+      const audio = new Audio(chrome.runtime.getURL('ringtone.mp3'));
+      audio.loop = true;
+      audio.volume = 1.0;
+      ringtoneAudioEl = audio;
+      audio.play().catch(() => {
+        if (ringtoneAudioEl === audio) {
+          ringtoneAudioEl = null;
+        }
+        startSynthRingtoneFallback(callerName);
+      });
+      return;
+    } catch (_err) {
+      ringtoneAudioEl = null;
+    }
+    startSynthRingtoneFallback(callerName);
+  }
+
+  function startSynthRingtoneFallback(callerName) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
       postToParentDrawer({
@@ -1346,7 +1506,7 @@
           ctx.resume().catch(() => {});
         }
         playRingtonePulse(ctx);
-      }, 2500);
+      }, 2200);
     } catch (_err) {
       stopRingtone();
       postToParentDrawer({
@@ -2085,6 +2245,7 @@
       const author = sanitizeName(data.author) || (entry ? entry.name : 'Peer');
       const timestamp = typeof data.timestamp === 'number' ? data.timestamp : Date.now();
 
+      const activeNow = isChatActiveAndVisible();
       appendChatMessage({
         id: msgId,
         author,
@@ -2098,13 +2259,28 @@
         author,
         text,
         timestamp,
+        unread: !activeNow,
       });
 
-      if (msgId) {
-        const senderKey = `${sourceConn.peer}|${author}`;
-        if (isChatOpenAndVisible() && sendChatSeenReceipt(sourceConn, msgId)) {
-          pendingSeenBySender.delete(senderKey);
-        } else {
+      if (activeNow) {
+        latestIncomingMessageId = null;
+        postToParentDrawer({ type: 'CHAT_CLEAR_UNREAD' });
+        if (msgId) {
+          const senderKey = `${sourceConn.peer}|${author}`;
+          if (sendChatSeenReceipt(sourceConn, msgId)) {
+            pendingSeenBySender.delete(senderKey);
+          } else {
+            pendingSeenBySender.set(senderKey, {
+              id: msgId,
+              sourcePeerId: sourceConn.peer,
+            });
+          }
+        }
+      } else {
+        playMessageSound();
+        if (msgId) {
+          latestIncomingMessageId = msgId;
+          const senderKey = `${sourceConn.peer}|${author}`;
           pendingSeenBySender.set(senderKey, {
             id: msgId,
             sourcePeerId: sourceConn.peer,
@@ -2905,6 +3081,7 @@
         STORAGE_KEY_TURN,
         STORAGE_KEY_SARVAM_API,
         STORAGE_KEY_AUTO_SYNC,
+        STORAGE_KEY_CHAT_SOUND_MUTED,
       ]);
       const savedName = sanitizeName(stored[STORAGE_KEY_NAME]);
       if (savedName) {
@@ -2924,11 +3101,15 @@
       if (typeof stored[STORAGE_KEY_AUTO_SYNC] === 'boolean') {
         isAutoSyncEnabled = stored[STORAGE_KEY_AUTO_SYNC];
       }
+      if (typeof stored[STORAGE_KEY_CHAT_SOUND_MUTED] === 'boolean') {
+        isChatSoundMuted = stored[STORAGE_KEY_CHAT_SOUND_MUTED];
+      }
     } catch (_err) {
       // Fallback to defaults.
     }
     displayNameInput.value = displayName;
     autoSyncToggle.checked = isAutoSyncEnabled;
+    updateChatSoundBtnUI();
     turnUrlsInput.value = turnSettings.urls;
     turnUsernameInput.value = turnSettings.username;
     turnCredentialInput.value = turnSettings.credential;
@@ -3087,6 +3268,14 @@
     event.preventDefault();
     sendChatMessage(chatInput.value);
   });
+
+  if (chatSoundBtn) {
+    chatSoundBtn.addEventListener('click', () => {
+      isChatSoundMuted = !isChatSoundMuted;
+      updateChatSoundBtnUI();
+      chrome.storage.local.set({ [STORAGE_KEY_CHAT_SOUND_MUTED]: isChatSoundMuted }).catch(() => {});
+    });
+  }
 
   displayNameInput.addEventListener('change', () => {
     persistDisplayName(displayNameInput.value);

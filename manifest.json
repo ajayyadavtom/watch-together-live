@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WatchTogether Live",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Watch videos, movies, and music in sync with friends via P2P voice/video calls, live chat, emojis, and translated captions.",
   "permissions": [
     "activeTab",
@@ -45,7 +45,9 @@
         "styles.css",
         "peerjs.min.js",
         "permissions.html",
-        "permissions.js"
+        "permissions.js",
+        "ringtone.mp3",
+        "assets/notify.mp3"
       ],
       "matches": ["<all_urls>"]
     }
