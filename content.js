@@ -93,7 +93,6 @@
   let isDrawerCollapsed = true;
   let isDrawerTypingActive = false;
   let lastHostInteractionAt = 0;
-  let pendingFocusRestore = false;
   let unreadCount = 0;
   let myTabId = null;
   let ghostTopRatio = 0.5;
@@ -1732,41 +1731,31 @@
       setDrawerTypingActive(false);
       return;
     }
-    if (pendingFocusRestore) {
-      return;
-    }
-    pendingFocusRestore = true;
-    queueMicrotask(() => {
-      pendingFocusRestore = false;
-      if (isDrawerCollapsed || !isDrawerTypingActive || !drawerIframe) {
-        return;
-      }
-      const activeEl = document.activeElement;
-      if (
-        activeEl &&
-        activeEl !== drawerIframe &&
-        activeEl instanceof HTMLElement &&
-        (!drawerHost || !drawerHost.contains(activeEl))
-      ) {
-        try {
-          activeEl.blur();
-        } catch (_err) {
-          // Ignore blur errors.
-        }
-      }
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      activeEl !== drawerIframe &&
+      activeEl instanceof HTMLElement &&
+      (!drawerHost || !drawerHost.contains(activeEl))
+    ) {
       try {
-        drawerIframe.focus({ preventScroll: true });
+        activeEl.blur();
       } catch (_err) {
-        try {
-          drawerIframe.focus();
-        } catch (_fallbackErr) {
-          // Ignore focus errors.
-        }
+        // Ignore blur errors.
       }
-      postMessageToIframe({
-        source: 'wt-drawer-host',
-        type: 'RESTORE_INPUT_FOCUS',
-      });
+    }
+    try {
+      drawerIframe.focus({ preventScroll: true });
+    } catch (_err) {
+      try {
+        drawerIframe.focus();
+      } catch (_fallbackErr) {
+        // Ignore focus errors.
+      }
+    }
+    postMessageToIframe({
+      source: 'wt-drawer-host',
+      type: 'RESTORE_INPUT_FOCUS',
     });
   }
 

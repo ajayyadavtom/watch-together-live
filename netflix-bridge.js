@@ -12,11 +12,55 @@
   const CONTENT_SOURCE = 'wt-content-netflix';
   const BRIDGE_SOURCE = 'wt-netflix-bridge';
   const DRAWER_HOST_ID = 'wt-drawer-host';
+  const DRAWER_IFRAME_ID = 'wt-drawer-iframe';
   const DRIFT_TOLERANCE_SEC = 0.6;
   const HOST_INTERACTION_GRACE_MS = 250;
 
   let isDrawerTypingGuardActive = false;
   let lastHostPointerDownAt = 0;
+
+  function isDrawerDomNode(node) {
+    if (!node || typeof node !== 'object') {
+      return false;
+    }
+    if (node.id === DRAWER_HOST_ID || node.id === DRAWER_IFRAME_ID) {
+      return true;
+    }
+    if (typeof node.closest === 'function') {
+      try {
+        return Boolean(node.closest(`#${DRAWER_HOST_ID}`));
+      } catch (_err) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  function installFocusStealBlocker(Proto) {
+    if (!Proto || typeof Proto.focus !== 'function' || Proto.focus.__wtGuarded) {
+      return;
+    }
+    const nativeFocus = Proto.focus;
+    const guardedFocus = function wtGuardedFocus() {
+      if (
+        isDrawerTypingGuardActive &&
+        Date.now() - lastHostPointerDownAt > HOST_INTERACTION_GRACE_MS &&
+        !isDrawerDomNode(this)
+      ) {
+        return;
+      }
+      return nativeFocus.apply(this, arguments);
+    };
+    guardedFocus.__wtGuarded = true;
+    try {
+      Proto.focus = guardedFocus;
+    } catch (_err) {
+      // Ignore frozen prototypes if any.
+    }
+  }
+
+  installFocusStealBlocker(typeof HTMLElement !== 'undefined' ? HTMLElement.prototype : null);
+  installFocusStealBlocker(typeof SVGElement !== 'undefined' ? SVGElement.prototype : null);
 
   function isAltWToggleShortcut(event) {
     return Boolean(

@@ -3571,7 +3571,9 @@
   if (gifPickerPanelEl) {
     gifPickerPanelEl.addEventListener('click', (event) => {
       const option = event.target && event.target.closest ? event.target.closest('[data-gif-id]') : null;
-      if (option) sendGifMessage(option.getAttribute('data-gif-id'));
+      if (option && sendGifMessage(option.getAttribute('data-gif-id')) && chatInput && !chatInput.disabled) {
+        chatInput.focus();
+      }
     });
   }
   function isTextEntryElement(el) {
@@ -3611,6 +3613,13 @@
     postToParentDrawer({ type: 'DRAWER_TYPING_STATE', active: next });
   }
 
+  document.addEventListener('pointerdown', (event) => {
+    if (isTextEntryElement(event.target)) {
+      lastFocusedTextEntryEl = event.target;
+      reportDrawerTypingState(true);
+    }
+  });
+
   document.addEventListener('focusin', (event) => {
     if (typingFocusOutTimer) {
       clearTimeout(typingFocusOutTimer);
@@ -3620,8 +3629,6 @@
     if (isTextEntryElement(target)) {
       lastFocusedTextEntryEl = target;
       reportDrawerTypingState(true);
-    } else {
-      reportDrawerTypingState(false);
     }
   });
 
@@ -3629,17 +3636,14 @@
     if (typingFocusOutTimer) {
       clearTimeout(typingFocusOutTimer);
     }
-    // Clear typing lock only when focus moves to a non-input element inside the drawer;
-    // when focus jumps out to the parent page, keep lock armed unless user clicked host page.
+    // Keep the typing lock armed while the user stays inside the drawer (even when clicking
+    // Send, Emoji, or GIF buttons); only clicking the host page or closing drawer unlocks.
     typingFocusOutTimer = setTimeout(() => {
       typingFocusOutTimer = null;
       const activeEl = document.activeElement;
       if (isTextEntryElement(activeEl)) {
         lastFocusedTextEntryEl = activeEl;
         reportDrawerTypingState(true);
-      } else if (document.hasFocus()) {
-        lastFocusedTextEntryEl = null;
-        reportDrawerTypingState(false);
       }
     }, 40);
   });
