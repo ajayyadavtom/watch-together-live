@@ -1326,8 +1326,17 @@
 
       #${MINI_DOCK_ID} .wt-dock-logo-btn {
         width: 30px;
-        height: 20px;
+        height: 24px;
         cursor: grab;
+      }
+
+      #${MINI_DOCK_ID} .wt-dock-logo-img {
+        width: 20px;
+        height: 20px;
+        border-radius: 5px;
+        object-fit: cover;
+        display: block;
+        pointer-events: none;
       }
 
       #${MINI_DOCK_ID}.wt-dock-dragging .wt-dock-logo-btn {
@@ -2262,39 +2271,13 @@
   }
 
   function buildLogoSvg() {
-    const svg = createSvgElement('svg', {
-      viewBox: '0 0 36 22',
-      width: '22',
-      height: '14',
-      'aria-hidden': 'true',
-    });
-    const defs = createSvgElement('defs');
-    const grad = createSvgElement('linearGradient', {
-      id: 'wt-mini-dock-grad',
-      x1: '0%',
-      y1: '0%',
-      x2: '100%',
-      y2: '100%',
-    });
-    grad.appendChild(createSvgElement('stop', { offset: '0%', 'stop-color': '#ff4b6e' }));
-    grad.appendChild(createSvgElement('stop', { offset: '100%', 'stop-color': '#9b5cff' }));
-    defs.appendChild(grad);
-    svg.appendChild(defs);
-
-    // Bold stylized WT monogram
-    svg.appendChild(
-      createSvgElement('path', {
-        d: 'M1.5 3H5.1L7.8 13.5L10.3 5.2H12.9L15.4 13.5L18.1 3H21.7L17.3 18.5H14.0L11.6 10.2L9.2 18.5H5.9L1.5 3Z',
-        fill: 'url(#wt-mini-dock-grad)',
-      })
-    );
-    svg.appendChild(
-      createSvgElement('path', {
-        d: 'M22.2 4.2H34.5V7.5H30.1V18.5H26.6V7.5H22.2V4.2Z',
-        fill: 'url(#wt-mini-dock-grad)',
-      })
-    );
-    return svg;
+    const img = document.createElement('img');
+    img.src = chrome.runtime.getURL('assets/icons/icon-48.png');
+    img.alt = '';
+    img.className = 'wt-dock-logo-img';
+    img.draggable = false;
+    img.setAttribute('aria-hidden', 'true');
+    return img;
   }
 
   function buildLinkSvg() {

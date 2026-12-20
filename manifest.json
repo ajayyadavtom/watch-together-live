@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "WatchTogether Live",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Watch videos, movies, and music in sync with friends via P2P voice/video calls, live chat, emojis, and translated captions.",
   "icons": {
     "16": "assets/icons/icon-16.png",
+    "24": "assets/icons/icon-24.png",
     "32": "assets/icons/icon-32.png",
     "48": "assets/icons/icon-48.png",
     "128": "assets/icons/icon-128.png"
@@ -29,6 +30,7 @@
     "default_title": "Toggle WatchTogether Live",
     "default_icon": {
       "16": "assets/icons/icon-16.png",
+      "24": "assets/icons/icon-24.png",
       "32": "assets/icons/icon-32.png",
       "48": "assets/icons/icon-48.png",
       "128": "assets/icons/icon-128.png"

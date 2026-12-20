@@ -141,6 +141,14 @@ a {
   box-shadow: 0 6px 18px rgba(99, 102, 241, 0.42);
 }
 
+.brand-mark-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  object-fit: cover;
+  display: block;
+}
+
 .brand-name {
   font-size: 17px;
   color: var(--text-primary);

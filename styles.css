@@ -102,6 +102,15 @@ body {
   box-shadow: 0 3px 10px rgba(99, 102, 241, 0.35);
 }
 
+.brand-mark-img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+}
+
 .brand-copy {
   display: flex;
   flex-direction: column;
