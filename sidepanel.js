@@ -1943,19 +1943,17 @@
         if (!isCallActive || localStream !== stream) {
           return;
         }
-        const anyLive = stream.getTracks().some((t) => t.readyState === 'live');
-        if (!anyLive) {
-          stopCall({ notifyPeers: true, reason: 'Call ended because media input stopped.' });
-        } else {
-          if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
-            isCamOff = true;
-          }
-          if (stream.getAudioTracks().every((t) => t.readyState === 'ended')) {
-            isMicMuted = true;
-          }
-          broadcastLocalMediaState();
-          updateCallControlsUI();
+        // Netflix fullscreen/miniplayer transitions can temporarily end capture
+        // tracks in Chrome. Keep PeerJS calls alive; only explicit End Call or
+        // extension teardown should close the call.
+        if (stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+          isCamOff = true;
         }
+        if (stream.getAudioTracks().every((t) => t.readyState === 'ended')) {
+          isMicMuted = true;
+        }
+        broadcastLocalMediaState();
+        updateCallControlsUI();
       });
     }
   }
