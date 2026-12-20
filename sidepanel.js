@@ -24,9 +24,9 @@
   const CONNECT_TIMEOUT_MS = 15000;
   const SIGNALING_RECONNECT_TIMEOUT_MS = 8000;
   const MAX_HOST_ID_RETRIES = 3;
-  const MAX_REJOIN_RETRIES = 6;
+  const MAX_REJOIN_RETRIES = 60;
   const REJOIN_RETRY_BASE_MS = 700;
-  const MAX_GUEST_RECONNECT_RETRIES = 6;
+  const MAX_GUEST_RECONNECT_RETRIES = 60;
   const GUEST_RECONNECT_DELAY_MS = 1500;
   const PARENT_POSTMESSAGE_TIMEOUT_MS = 1200;
   const isEmbeddedInDrawer = Boolean(window.parent && window.parent !== window);
@@ -156,6 +156,11 @@
   };
   let localStream = null;
   let isCallActive = false;
+  let shouldMaintainCall = false;
+  let desiredCallMicMuted = false;
+  let desiredCallCamOff = false;
+  let isRejoiningCall = false;
+  let hasEverConnectedInRoom = false;
   let isCallTransitioning = false;
   let isMicMuted = false;
   let isCamOff = false;
@@ -879,12 +884,57 @@
 
   async function clearRoomSession() {
     clearReconnectTimer();
+    hasEverConnectedInRoom = false;
+    shouldMaintainCall = false;
+    desiredCallMicMuted = false;
+    desiredCallCamOff = false;
     lastSharedVideoUrl = '';
     try {
-      await chrome.storage.session.remove(['roomId', 'role', 'lastSharedUrl']);
+      await chrome.storage.session.remove([
+        'roomId',
+        'role',
+        'lastSharedUrl',
+        'callActive',
+        'callMicMuted',
+        'callCamOff',
+      ]);
     } catch (_err) {
       try {
         await chrome.runtime.sendMessage({ type: 'CLEAR_SESSION_ROOM' });
+      } catch (_msgErr) {
+        // Ignore session clear failures.
+      }
+    }
+  }
+
+  async function saveCallSession(active, micMuted = false, camOff = false) {
+    const patch = {
+      callActive: Boolean(active),
+      callMicMuted: Boolean(micMuted),
+      callCamOff: Boolean(camOff),
+    };
+    try {
+      await chrome.storage.session.set(patch);
+    } catch (_err) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'SET_SESSION_STATE', ...patch });
+      } catch (_msgErr) {
+        // Ignore session persistence failures.
+      }
+    }
+  }
+
+  async function clearCallSession() {
+    try {
+      await chrome.storage.session.remove(['callActive', 'callMicMuted', 'callCamOff']);
+    } catch (_err) {
+      try {
+        await chrome.runtime.sendMessage({
+          type: 'SET_SESSION_STATE',
+          callActive: false,
+          callMicMuted: false,
+          callCamOff: false,
+        });
       } catch (_msgErr) {
         // Ignore session clear failures.
       }
@@ -923,14 +973,14 @@
     }
   }
 
-  function cleanupPeer({ preserveReconnect = false } = {}) {
+  function cleanupPeer({ preserveReconnect = false, preserveCallState = false } = {}) {
     isCleaningUp = true;
     hasAutoCollapsedOnConnect = false;
     clearConnectTimeout();
     if (!preserveReconnect) {
       clearReconnectTimer();
     }
-    stopCall({ notifyPeers: false });
+    stopCall({ notifyPeers: false, preserveCallState });
 
     if (pendingGuestConn) {
       try {
@@ -1512,7 +1562,7 @@
     const hasAudioTrack = Boolean(localStream && localStream.getAudioTracks().length > 0);
     const hasVideoTrack = Boolean(localStream && localStream.getVideoTracks().length > 0);
 
-    if (isCallActive) {
+    if (isCallActive || shouldMaintainCall) {
       callToggleLabelEl.textContent = 'Hangup';
       callToggleBtn.className = 'btn btn-danger btn-xxs call-ctrl-btn call-toggle-btn';
       callToggleBtn.disabled = isCallTransitioning;
@@ -1835,12 +1885,19 @@
     });
   }
 
-  function stopCall({ notifyPeers = true, reason = '' } = {}) {
+  function stopCall({ notifyPeers = true, reason = '', preserveCallState = false } = {}) {
     if (notifyPeers && getOpenConnections().length > 0 && (isCallActive || mediaCalls.size > 0)) {
       broadcastToPeers({
         type: 'CALL_ENDED',
         senderName: displayName,
       });
+    }
+
+    if (!preserveCallState) {
+      shouldMaintainCall = false;
+      desiredCallMicMuted = false;
+      desiredCallCamOff = false;
+      clearCallSession();
     }
 
     if (pendingIncomingCall) {
@@ -2047,7 +2104,13 @@
       }
       removePeerCallEntry(remotePeerId);
       if (mediaCalls.size === 0 && isCallActive) {
-        stopCall({ notifyPeers: false, reason: `${peerName || 'Peer'} ended the call.` });
+        if (shouldMaintainCall) {
+          // Peer likely reloaded or switched videos; keep call active until explicit CALL_ENDED.
+          updateCallStatusText('Reconnecting call...', 'ringing');
+          updateCallControlsUI();
+        } else {
+          stopCall({ notifyPeers: false, reason: `${peerName || 'Peer'} ended the call.` });
+        }
       } else {
         updateCallControlsUI();
       }
@@ -2060,23 +2123,108 @@
       }
       console.warn('[WatchTogether] MediaConnection error:', err);
       removePeerCallEntry(remotePeerId);
-      showAlert(
-        'Media call failed to connect (NAT/firewall). Try adding free Metered TURN credentials in Settings.'
-      );
       if (mediaCalls.size === 0 && isCallActive) {
-        stopCall({ notifyPeers: false });
+        if (shouldMaintainCall) {
+          updateCallStatusText('Reconnecting call...', 'ringing');
+          updateCallControlsUI();
+        } else {
+          showAlert(
+            'Media call failed to connect (NAT/firewall). Try adding free Metered TURN credentials in Settings.'
+          );
+          stopCall({ notifyPeers: false });
+        }
       } else {
         updateCallControlsUI();
       }
     });
   }
 
-  async function startCall() {
-    if (isCallTransitioning) {
+  async function ensureMaintainedCallWithPeers() {
+    if (
+      !shouldMaintainCall ||
+      isRejoiningCall ||
+      isCallTransitioning ||
+      isCleaningUp ||
+      !peer ||
+      peer.destroyed
+    ) {
       return;
     }
-    if (isCallActive) {
-      stopCall({ notifyPeers: true, reason: 'You ended the call.' });
+    const openConns = getOpenConnections();
+    if (openConns.length === 0) {
+      return;
+    }
+
+    isRejoiningCall = true;
+    try {
+      if (!isCallActive || !localStream) {
+        updateCallStatusText('Rejoining call...', 'ringing');
+        const stream = await acquireLocalMediaStream();
+        if (!stream) {
+          return;
+        }
+        if (isCleaningUp || !peer || peer.destroyed || !shouldMaintainCall) {
+          stopMediaTracks(stream);
+          return;
+        }
+        localStream = stream;
+        wireLocalTrackEndListeners(stream);
+        isCallActive = true;
+        const audioTracks = stream.getAudioTracks();
+        const videoTracks = stream.getVideoTracks();
+        isMicMuted = audioTracks.length === 0 || Boolean(desiredCallMicMuted);
+        isCamOff = videoTracks.length === 0 || Boolean(desiredCallCamOff);
+        for (const t of audioTracks) t.enabled = !isMicMuted;
+        for (const t of videoTracks) t.enabled = !isCamOff;
+        saveCallSession(true, isMicMuted, isCamOff);
+        updateCallControlsUI();
+      }
+
+      if (pendingIncomingCall) {
+        await answerIncomingCallWithStream(localStream);
+      }
+
+      const missingConns = getOpenConnections().filter((entry) => !mediaCalls.has(entry.conn.peer));
+      if (missingConns.length === 0) {
+        return;
+      }
+
+      await ensureSignalingConnected();
+      for (const entry of missingConns) {
+        if (!isCallActive || !localStream || !peer || peer.destroyed || mediaCalls.has(entry.conn.peer)) {
+          continue;
+        }
+        const call = peer.call(entry.conn.peer, localStream, {
+          metadata: { name: displayName, isReconnectCall: true },
+        });
+        if (!call) {
+          continue;
+        }
+        if (!primaryRemotePeerId) {
+          primaryRemotePeerId = entry.conn.peer;
+        }
+        mediaCalls.set(entry.conn.peer, {
+          call,
+          remoteStream: null,
+          peerName: entry.name || 'Peer',
+        });
+        attachMediaCallListeners(call, entry.name || 'Peer');
+      }
+      broadcastLocalMediaState();
+      updateCallControlsUI();
+    } catch (err) {
+      console.warn('[WatchTogether] Failed to resume call cleanly:', err);
+    } finally {
+      isRejoiningCall = false;
+    }
+  }
+
+  async function startCall() {
+    if (isCallActive || shouldMaintainCall) {
+      stopCall({ notifyPeers: true, preserveCallState: false, reason: 'You ended the call.' });
+      return;
+    }
+    if (isCallTransitioning) {
       return;
     }
     if (pendingIncomingCall) {
@@ -2116,8 +2264,12 @@
       localStream = stream;
       wireLocalTrackEndListeners(stream);
       isCallActive = true;
+      shouldMaintainCall = true;
       isMicMuted = stream.getAudioTracks().length === 0;
       isCamOff = stream.getVideoTracks().length === 0;
+      desiredCallMicMuted = isMicMuted;
+      desiredCallCamOff = isCamOff;
+      saveCallSession(true, isMicMuted, isCamOff);
 
       for (const entry of getOpenConnections()) {
         const call = peer.call(entry.conn.peer, localStream, {
@@ -2169,8 +2321,14 @@
     localStream = stream;
     wireLocalTrackEndListeners(stream);
     isCallActive = true;
-    isMicMuted = stream.getAudioTracks().length === 0;
-    isCamOff = stream.getVideoTracks().length === 0;
+    shouldMaintainCall = true;
+    isMicMuted = stream.getAudioTracks().length === 0 || Boolean(desiredCallMicMuted);
+    isCamOff = stream.getVideoTracks().length === 0 || Boolean(desiredCallCamOff);
+    for (const t of stream.getAudioTracks()) t.enabled = !isMicMuted;
+    for (const t of stream.getVideoTracks()) t.enabled = !isCamOff;
+    desiredCallMicMuted = isMicMuted;
+    desiredCallCamOff = isCamOff;
+    saveCallSession(true, isMicMuted, isCamOff);
 
     if (!primaryRemotePeerId) {
       primaryRemotePeerId = incoming.peer;
@@ -2298,6 +2456,13 @@
     pendingIncomingCall = incomingCall;
     pendingIncomingPeerName = callerName;
 
+    if (shouldMaintainCall && (!isCallActive || !localStream)) {
+      if (!isRejoiningCall) {
+        answerIncomingCall().catch(() => {});
+      }
+      return;
+    }
+
     incomingCall.on('close', () => {
       if (pendingIncomingCall === incomingCall) {
         pendingIncomingCall = null;
@@ -2329,8 +2494,12 @@
       return;
     }
     isMicMuted = !isMicMuted;
+    desiredCallMicMuted = isMicMuted;
     for (const track of audioTracks) {
       track.enabled = !isMicMuted;
+    }
+    if (shouldMaintainCall) {
+      saveCallSession(true, isMicMuted, isCamOff);
     }
     broadcastLocalMediaState();
     updateCallControlsUI();
@@ -2345,8 +2514,12 @@
       return;
     }
     isCamOff = !isCamOff;
+    desiredCallCamOff = isCamOff;
     for (const track of videoTracks) {
       track.enabled = !isCamOff;
+    }
+    if (shouldMaintainCall) {
+      saveCallSession(true, isMicMuted, isCamOff);
     }
     broadcastLocalMediaState();
     updateCallControlsUI();
@@ -2360,6 +2533,7 @@
     const entry = connections.get(sourceConn.peer);
 
     if (data.type === 'HELLO') {
+      hasEverConnectedInRoom = true;
       const peerName = sanitizeName(data.name) || 'Guest';
       if (entry) {
         entry.name = peerName;
@@ -2374,10 +2548,12 @@
         broadcastToPeers({ type: 'SYSTEM', text: `${peerName} joined the room.` }, sourceConn.peer);
       }
       updatePeerCountUI();
+      ensureMaintainedCallWithPeers();
       return;
     }
 
     if (data.type === 'WELCOME') {
+      hasEverConnectedInRoom = true;
       if (entry) {
         entry.name = sanitizeName(data.hostName) || 'Host';
       }
@@ -2395,6 +2571,7 @@
           senderName: sanitizeName(data.hostName) || 'Host',
         });
       }
+      ensureMaintainedCallWithPeers();
       return;
     }
 
@@ -2692,7 +2869,12 @@
           broadcastToPeers({ type: 'SYSTEM', text: `${departedName} left the room.` });
         }
         if (isCallActive && mediaCalls.size === 0) {
-          stopCall({ notifyPeers: false, reason: 'Call ended because peer disconnected.' });
+          if (shouldMaintainCall) {
+            updateCallStatusText('Reconnecting call...', 'ringing');
+            updateCallControlsUI();
+          } else {
+            stopCall({ notifyPeers: false, reason: 'Call ended because peer disconnected.' });
+          }
         }
         updatePeerCountUI();
       }
@@ -2721,9 +2903,20 @@
       return;
     }
 
+    const isHardFormatError = (err) => {
+      const type = err && err.type ? err.type : '';
+      return (
+        type === 'invalid-id' ||
+        type === 'invalid-key' ||
+        type === 'browser-incompatible' ||
+        type === 'ssl-unavailable'
+      );
+    };
+
     const isRejoin = Boolean(fixedRoomId);
+    const shouldPersistHostRoom = () => isRejoin || opened || hasEverConnectedInRoom;
     hideAlert();
-    cleanupPeer({ preserveReconnect: isRejoin });
+    cleanupPeer({ preserveReconnect: isRejoin, preserveCallState: isRejoin || shouldMaintainCall });
     persistDisplayName(displayNameInput.value);
     setLobbyBusy(true);
     setStatusBadge('connecting', isRejoin ? 'Reopening' : 'Creating');
@@ -2740,17 +2933,21 @@
 
     let opened = false;
 
+    const scheduleHostReopen = (statusLabel = 'Reconnecting', delayMs = 1500) => {
+      cleanupPeer({ preserveReconnect: true, preserveCallState: true });
+      role = 'host';
+      currentRoomId = candidateRoomId;
+      showActiveRoomView();
+      setStatusBadge('connecting', statusLabel);
+      reconnectTimer = setTimeout(() => createRoom(attempt + 1, candidateRoomId), delayMs);
+    };
+
     connectTimeoutId = setTimeout(() => {
       if (peer !== hostPeer || isCleaningUp || opened) {
         return;
       }
-      if (fixedRoomId && attempt < 3) {
-        cleanupPeer({ preserveReconnect: true });
-        role = 'host';
-        currentRoomId = fixedRoomId;
-        showActiveRoomView();
-        setStatusBadge('connecting', 'Reconnecting');
-        reconnectTimer = setTimeout(() => createRoom(attempt + 1, fixedRoomId), 1200);
+      if (shouldPersistHostRoom()) {
+        scheduleHostReopen('Reconnecting', Math.min(3000, 1200 + attempt * 250));
         return;
       }
       clearRoomSession();
@@ -2767,6 +2964,7 @@
       clearConnectTimeout();
       clearReconnectTimer();
       opened = true;
+      hasEverConnectedInRoom = true;
       role = 'host';
       currentRoomId = id;
       setLobbyBusy(false);
@@ -2813,15 +3011,10 @@
         return;
       }
       if (!opened && err && err.type === 'unavailable-id') {
-        if (fixedRoomId && attempt < MAX_REJOIN_RETRIES) {
-          cleanupPeer({ preserveReconnect: true });
-          role = 'host';
-          currentRoomId = fixedRoomId;
-          showActiveRoomView();
-          setStatusBadge('connecting', 'Reopening');
-          reconnectTimer = setTimeout(
-            () => createRoom(attempt + 1, fixedRoomId),
-            REJOIN_RETRY_BASE_MS + attempt * 400
+        if (shouldPersistHostRoom()) {
+          scheduleHostReopen(
+            'Reopening',
+            Math.min(3000, REJOIN_RETRY_BASE_MS + attempt * 400)
           );
           return;
         }
@@ -2830,18 +3023,12 @@
           return;
         }
       }
-      if (
-        !opened &&
-        fixedRoomId &&
-        attempt < 3 &&
-        (err?.type === 'network' || err?.type === 'server-error' || err?.type === 'socket-error')
-      ) {
-        cleanupPeer({ preserveReconnect: true });
-        role = 'host';
-        currentRoomId = fixedRoomId;
-        showActiveRoomView();
-        setStatusBadge('connecting', 'Reconnecting');
-        reconnectTimer = setTimeout(() => createRoom(attempt + 1, fixedRoomId), 1500);
+      if (shouldPersistHostRoom() && !isHardFormatError(err)) {
+        if (opened && getOpenConnections().length > 0 && !isFatalPeerError(err)) {
+          showAlert(describePeerError(err, candidateRoomId));
+          return;
+        }
+        scheduleHostReopen('Reconnecting', Math.min(3000, 1500 + attempt * 250));
         return;
       }
       // Keep active DataChannel room & video sync intact on non-fatal media/signaling errors.
@@ -2879,7 +3066,7 @@
     }
 
     hideAlert();
-    cleanupPeer({ preserveReconnect: isAutoReconnect });
+    cleanupPeer({ preserveReconnect: isAutoReconnect, preserveCallState: isAutoReconnect || shouldMaintainCall });
     persistDisplayName(displayNameInput.value);
     setLobbyBusy(true);
     setStatusBadge('connecting', isAutoReconnect ? 'Reconnecting' : 'Joining');
@@ -2890,27 +3077,29 @@
     currentRoomId = targetRoomId;
     saveRoomSession(targetRoomId, 'guest');
     if (isAutoReconnect) {
+      hasEverConnectedInRoom = true;
       showActiveRoomView();
       setStatusBadge('connecting', 'Reconnecting');
     }
     let hasJoinedRoom = false;
 
     const scheduleGuestReconnect = (statusLabel = 'Reconnecting') => {
-      cleanupPeer({ preserveReconnect: true });
+      cleanupPeer({ preserveReconnect: true, preserveCallState: true });
       role = 'guest';
       currentRoomId = targetRoomId;
       showActiveRoomView();
       setStatusBadge('connecting', statusLabel);
+      const delayMs = Math.min(3000, GUEST_RECONNECT_DELAY_MS + retryAttempt * 200);
       reconnectTimer = setTimeout(() => {
         joinRoom(targetRoomId, { isAutoReconnect: true, retryAttempt: retryAttempt + 1 });
-      }, GUEST_RECONNECT_DELAY_MS);
+      }, delayMs);
     };
 
     connectTimeoutId = setTimeout(() => {
       if (peer !== guestPeer || isCleaningUp) {
         return;
       }
-      if (isAutoReconnect && retryAttempt < MAX_GUEST_RECONNECT_RETRIES) {
+      if (isAutoReconnect || hasEverConnectedInRoom || hasJoinedRoom) {
         scheduleGuestReconnect();
         return;
       }
@@ -2940,6 +3129,7 @@
         clearReconnectTimer();
         pendingGuestConn = null;
         hasJoinedRoom = true;
+        hasEverConnectedInRoom = true;
         connections.set(conn.peer, {
           conn,
           name: 'Host',
@@ -2973,7 +3163,7 @@
           return;
         }
         const wasOpen = connections.has(conn.peer);
-        if (!conn.__wtRoomClosed && (wasOpen || isAutoReconnect) && retryAttempt < MAX_GUEST_RECONNECT_RETRIES) {
+        if (!conn.__wtRoomClosed && (wasOpen || isAutoReconnect || hasEverConnectedInRoom)) {
           if (wasOpen) {
             appendSystemMessage('Host navigating or reconnecting...');
           }
@@ -3032,7 +3222,11 @@
           err.type === 'server-error' ||
           err.type === 'socket-error' ||
           err.type === 'socket-closed');
-      if (!hasJoinedRoom && isAutoReconnect && retryableErr && retryAttempt < MAX_GUEST_RECONNECT_RETRIES) {
+      if (!hasJoinedRoom && (isAutoReconnect || hasEverConnectedInRoom) && retryableErr) {
+        scheduleGuestReconnect();
+        return;
+      }
+      if ((hasJoinedRoom || isAutoReconnect || hasEverConnectedInRoom) && !isFatalPeerError(err)) {
         scheduleGuestReconnect();
         return;
       }
@@ -4042,7 +4236,7 @@
   });
 
   window.addEventListener('beforeunload', () => {
-    cleanupPeer();
+    cleanupPeer({ preserveReconnect: true, preserveCallState: true });
   });
 
   window.addEventListener('pointerdown', () => {
@@ -4072,6 +4266,9 @@
           'drawerOpen',
           'sessionTabId',
           'lastSharedUrl',
+          'callActive',
+          'callMicMuted',
+          'callCamOff',
         ]);
       } catch (_storageErr) {
         session = null;
@@ -4098,6 +4295,14 @@
         : savedTabId === null;
 
       if (savedRoomId && savedRole && matchesContext) {
+        hasEverConnectedInRoom = true;
+        if (session.callActive) {
+          shouldMaintainCall = true;
+          desiredCallMicMuted = Boolean(session.callMicMuted);
+          desiredCallCamOff = Boolean(session.callCamOff);
+          updateCallControlsUI();
+          updateCallStatusText('Rejoining call...', 'ringing');
+        }
         if (savedRole === 'host') {
           createRoom(0, savedRoomId);
         } else {

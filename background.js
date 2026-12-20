@@ -2,7 +2,16 @@
 const OFFSCREEN_PATH = 'offscreen.html';
 const SARVAM_KEY = 'wt_sarvam_api_key';
 let activeTranslationTabId = null;
-const SESSION_KEYS = ['roomId', 'role', 'drawerOpen', 'sessionTabId', 'lastSharedUrl'];
+const SESSION_KEYS = [
+  'roomId',
+  'role',
+  'drawerOpen',
+  'sessionTabId',
+  'lastSharedUrl',
+  'callActive',
+  'callMicMuted',
+  'callCamOff',
+];
 const STATE_QUERY_TIMEOUT_MS = 280;
 const STATE_MULTI_FRAME_GRACE_MS = 75;
 const COMMAND_TIMEOUT_MS = 380;
@@ -687,6 +696,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           drawerOpen: Boolean(stored.drawerOpen),
           sessionTabId: typeof stored.sessionTabId === 'number' ? stored.sessionTabId : null,
           lastSharedUrl: typeof stored.lastSharedUrl === 'string' ? stored.lastSharedUrl : '',
+          callActive: Boolean(stored.callActive),
+          callMicMuted: Boolean(stored.callMicMuted),
+          callCamOff: Boolean(stored.callCamOff),
         });
       })
       .catch((error) => {
@@ -701,6 +713,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if ('role' in message) patch.role = message.role || null;
     if ('drawerOpen' in message) patch.drawerOpen = Boolean(message.drawerOpen);
     if ('lastSharedUrl' in message) patch.lastSharedUrl = typeof message.lastSharedUrl === 'string' ? message.lastSharedUrl : '';
+    if ('callActive' in message) patch.callActive = Boolean(message.callActive);
+    if ('callMicMuted' in message) patch.callMicMuted = Boolean(message.callMicMuted);
+    if ('callCamOff' in message) patch.callCamOff = Boolean(message.callCamOff);
     if ('sessionTabId' in message) {
       patch.sessionTabId = typeof message.sessionTabId === 'number' ? message.sessionTabId : null;
     } else if (sender?.tab && typeof sender.tab.id === 'number') {
@@ -716,7 +731,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'CLEAR_SESSION_ROOM') {
     chrome.storage.session
-      .remove(['roomId', 'role', 'lastSharedUrl'])
+      .remove(['roomId', 'role', 'lastSharedUrl', 'callActive', 'callMicMuted', 'callCamOff'])
       .then(() => sendResponse({ ok: true }))
       .catch((error) => sendResponse({ ok: false, error: error?.message || 'Failed to clear room session.' }));
     return true;
