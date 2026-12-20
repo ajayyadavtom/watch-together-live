@@ -3,6 +3,12 @@
   "name": "WatchTogether Live",
   "version": "0.2.3",
   "description": "Watch videos, movies, and music in sync with friends via P2P voice/video calls, live chat, emojis, and translated captions.",
+  "icons": {
+    "16": "assets/icons/icon-16.png",
+    "32": "assets/icons/icon-32.png",
+    "48": "assets/icons/icon-48.png",
+    "128": "assets/icons/icon-128.png"
+  },
   "permissions": [
     "activeTab",
     "tabs",
@@ -20,7 +26,13 @@
     "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https: data: blob:;"
   },
   "action": {
-    "default_title": "Toggle WatchTogether Live"
+    "default_title": "Toggle WatchTogether Live",
+    "default_icon": {
+      "16": "assets/icons/icon-16.png",
+      "32": "assets/icons/icon-32.png",
+      "48": "assets/icons/icon-48.png",
+      "128": "assets/icons/icon-128.png"
+    }
   },
   "background": {
     "service_worker": "background.js"
@@ -51,6 +63,7 @@
         "permissions.js",
         "ringtone.mp3",
         "assets/notify.mp3",
+        "assets/icons/*.png",
         "assets/gifs/*.gif"
       ],
       "matches": ["<all_urls>"]

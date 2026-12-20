@@ -375,7 +375,7 @@ function showIncomingCallNotification(callerName, sender) {
 
   chrome.notifications.create(notifId, {
     type: 'basic',
-    iconUrl: chrome.runtime.getURL('store-logo-300.png'),
+    iconUrl: chrome.runtime.getURL('assets/icons/icon-128.png'),
     title: 'WatchTogether Live — Incoming Call',
     message: `${safeCaller} is calling you`,
     buttons: [{ title: 'Answer' }, { title: 'Decline' }],
