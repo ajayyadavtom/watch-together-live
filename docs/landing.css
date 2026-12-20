@@ -816,6 +816,70 @@ a {
   font-weight: 600;
 }
 
+/* Demo Video Showcase */
+.video-showcase-section {
+  padding-bottom: 24px;
+}
+
+.video-showcase-frame {
+  max-width: 960px;
+  margin: 0 auto;
+  border-radius: var(--radius-lg);
+  background: var(--bg-glass);
+  border: 1px solid rgba(129, 140, 248, 0.3);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 0 0 1px rgba(99, 102, 241, 0.14),
+    var(--shadow-lg),
+    0 18px 60px rgba(99, 102, 241, 0.18);
+  overflow: hidden;
+}
+
+.video-showcase-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  background: rgba(11, 14, 20, 0.88);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.video-bar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.video-bar-pill {
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid rgba(129, 140, 248, 0.35);
+  color: #c7d2fe;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.video-aspect {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #06080d;
+}
+
+.video-aspect iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
 /* Features Section */
 .section {
   padding: 58px 0;
