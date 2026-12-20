@@ -2,6 +2,7 @@
 const OFFSCREEN_PATH = 'offscreen.html';
 const SARVAM_KEY = 'wt_sarvam_api_key';
 let activeTranslationTabId = null;
+let creatingOffscreenPromise = null;
 const SESSION_KEYS = [
   'roomId',
   'role',
@@ -348,6 +349,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         title,
       })
       .catch(() => {});
+
+    chrome.runtime
+      .sendMessage({
+        target: 'peer-engine',
+        type: 'PEER_LOCAL_URL_CHANGE',
+        tabId,
+        url: changeInfo.url,
+        title,
+      })
+      .catch(() => {});
   }
 });
 
@@ -361,6 +372,11 @@ chrome.tabs.onRemoved.addListener(async (closedTabId) => {
   try {
     const data = await chrome.storage.session.get(SESSION_KEYS);
     if (typeof data.sessionTabId === 'number' && data.sessionTabId === closedTabId) {
+      if (await hasOffscreenDocument()) {
+        await chrome.runtime
+          .sendMessage({ target: 'peer-engine', type: 'PEER_CMD', cmd: 'LEAVE_ROOM' })
+          .catch(() => {});
+      }
       await chrome.storage.session.remove(SESSION_KEYS);
     }
   } catch (_err) {
@@ -459,13 +475,48 @@ if (chrome.notifications) {
   });
 }
 
+async function hasOffscreenDocument() {
+  if (chrome.runtime.getContexts) {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)],
+    });
+    return contexts.length > 0;
+  }
+  if (chrome.offscreen?.hasDocument) {
+    return chrome.offscreen.hasDocument();
+  }
+  return false;
+}
+
 async function ensureOffscreenDocument() {
-  if (chrome.offscreen.hasDocument && (await chrome.offscreen.hasDocument())) return;
-  await chrome.offscreen.createDocument({
-    url: OFFSCREEN_PATH,
-    reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
-    justification: 'Capture the active tab audio for live speech translation and play it through to preserve movie audio.',
-  });
+  if (await hasOffscreenDocument()) {
+    return;
+  }
+  if (creatingOffscreenPromise) {
+    await creatingOffscreenPromise;
+    return;
+  }
+  creatingOffscreenPromise = (async () => {
+    try {
+      await chrome.offscreen.createDocument({
+        url: OFFSCREEN_PATH,
+        reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK', 'WEB_RTC'],
+        justification: 'Keep PeerJS watch-party room, P2P WebRTC calls, and live tab audio translation running across page navigations.',
+      });
+    } catch (_reasonErr) {
+      await chrome.offscreen.createDocument({
+        url: OFFSCREEN_PATH,
+        reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
+        justification: 'Capture active tab audio for live translation and maintain persistent media playback.',
+      });
+    }
+  })();
+  try {
+    await creatingOffscreenPromise;
+  } finally {
+    creatingOffscreenPromise = null;
+  }
 }
 
 async function startTranslation(message, sender) {
@@ -530,12 +581,12 @@ async function playOffscreenMessageNotify() {
 }
 
 async function cleanupOffscreenIfIdle() {
-  if (!chrome.offscreen?.hasDocument || !(await chrome.offscreen.hasDocument())) {
+  if (!(await hasOffscreenDocument())) {
     return;
   }
   try {
     const status = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_GET_STATUS' });
-    if (!status?.translationActive && !status?.ringtoneActive) {
+    if (!status?.translationActive && !status?.ringtoneActive && !status?.roomActive) {
       await chrome.offscreen.closeDocument().catch(() => {});
     }
   } catch (_err) {
@@ -557,7 +608,7 @@ async function startOffscreenRingtone() {
 }
 
 async function stopOffscreenRingtone() {
-  if (!chrome.offscreen?.hasDocument || !(await chrome.offscreen.hasDocument())) {
+  if (!(await hasOffscreenDocument())) {
     return { ok: true };
   }
   let res = null;
@@ -566,7 +617,7 @@ async function stopOffscreenRingtone() {
   } catch (_err) {
     // Offscreen page may already have closed.
   }
-  if (!res?.translationActive) {
+  if (!res?.translationActive && !res?.roomActive) {
     await chrome.offscreen.closeDocument().catch(() => {});
   }
   return { ok: true };
@@ -574,14 +625,14 @@ async function stopOffscreenRingtone() {
 
 async function stopTranslation() {
   activeTranslationTabId = null;
-  if (chrome.offscreen?.hasDocument && (await chrome.offscreen.hasDocument())) {
+  if (await hasOffscreenDocument()) {
     let res = null;
     try {
       res = await chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' });
     } catch (_error) {
       // The offscreen page may already have been closed.
     }
-    if (!res?.ringtoneActive) {
+    if (!res?.ringtoneActive && !res?.roomActive) {
       await chrome.offscreen.closeDocument().catch(() => {});
     }
   }
@@ -605,8 +656,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'INCOMING_CALL_NOTIFY') {
+    const effectiveSender =
+      typeof message.tabId === 'number' ? { tab: { id: message.tabId, windowId: sender?.tab?.windowId ?? null } } : sender;
     if (message.showSystemNotification !== false) {
-      showIncomingCallNotification(message.callerName, sender);
+      showIncomingCallNotification(message.callerName, effectiveSender);
     }
     if (message.playRingtone !== false) {
       startOffscreenRingtone()
@@ -619,7 +672,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'INCOMING_CALL_CLEAR') {
-    clearIncomingCallNotification(sender);
+    const effectiveSender =
+      typeof message.tabId === 'number' ? { tab: { id: message.tabId } } : sender;
+    clearIncomingCallNotification(effectiveSender);
     if (message.notificationOnly) {
       sendResponse({ ok: true });
       return false;
@@ -746,24 +801,100 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  // Relay child-iframe media events to the owning tab's top frame (for drawer iframe)
-  // scoped strictly by sender.tab.id.
+  // Relay child-iframe & top-frame media events to owning top frame and persistent peer-engine.
   if (message.type === 'VIDEO_EVENT') {
-    if (sender && sender.tab && typeof sender.tab.id === 'number' && sender.frameId !== 0) {
-      chrome.tabs
-        .sendMessage(
-          sender.tab.id,
-          {
-            ...message,
-            type: 'CHILD_FRAME_VIDEO_EVENT',
-            tabId: sender.tab.id,
-            frameId: sender.frameId,
-          },
-          { frameId: 0 }
-        )
+    if (sender && sender.tab && typeof sender.tab.id === 'number') {
+      if (sender.frameId !== 0) {
+        chrome.tabs
+          .sendMessage(
+            sender.tab.id,
+            {
+              ...message,
+              type: 'CHILD_FRAME_VIDEO_EVENT',
+              tabId: sender.tab.id,
+              frameId: sender.frameId,
+            },
+            { frameId: 0 }
+          )
+          .catch(() => {});
+      }
+      chrome.runtime
+        .sendMessage({
+          target: 'peer-engine',
+          type: 'PEER_LOCAL_VIDEO_EVENT',
+          event: message,
+          tabId: sender.tab.id,
+        })
         .catch(() => {});
     }
     return false;
+  }
+
+  if (message.type === 'VIDEO_URL_CHANGED' && sender?.tab && typeof sender.tab.id === 'number') {
+    chrome.runtime
+      .sendMessage({
+        target: 'peer-engine',
+        type: 'PEER_LOCAL_URL_CHANGE',
+        tabId: sender.tab.id,
+        url: message.url,
+        title: message.title,
+      })
+      .catch(() => {});
+    return false;
+  }
+
+  if (message.type === 'PEER_CMD') {
+    (async () => {
+      const senderTabId = typeof sender?.tab?.id === 'number' ? sender.tab.id : message.tabId ?? null;
+      await ensureOffscreenDocument();
+      const response = await chrome.runtime.sendMessage({
+        ...message,
+        target: 'peer-engine',
+        tabId: senderTabId,
+      });
+      sendResponse(response || { ok: true });
+    })().catch((err) => {
+      sendResponse({ ok: false, error: err?.message || 'Peer engine command failed.' });
+    });
+    return true;
+  }
+
+  if (message.type === 'PEER_BG_CONFIG') {
+    (async () => {
+      const [localData, sessionData] = await Promise.all([
+        chrome.storage.local.get(['wt_display_name', 'wt_turn_credentials', 'wt_auto_sync', 'wt_chat_sound_muted']),
+        chrome.storage.session.get(SESSION_KEYS),
+      ]);
+      sendResponse({
+        ok: true,
+        local: localData || {},
+        session: sessionData || {},
+      });
+    })().catch((err) => {
+      sendResponse({ ok: false, error: err?.message || 'Failed to read background config.' });
+    });
+    return true;
+  }
+
+  if (message.type === 'PEER_BG_NAVIGATE_TAB' && typeof message.tabId === 'number' && isInjectableHttpUrl(message.url)) {
+    chrome.tabs
+      .update(message.tabId, { url: message.url })
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Tab update failed.' }));
+    return true;
+  }
+
+  if (message.type === 'PEER_BG_SEND_TO_TAB' && typeof message.tabId === 'number' && message.payload) {
+    chrome.tabs
+      .sendMessage(message.tabId, message.payload, { frameId: 0 })
+      .then((res) => sendResponse(res || { ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === 'PEER_BG_CLEANUP_OFFSCREEN') {
+    cleanupOffscreenIfIdle().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: true }));
+    return true;
   }
 
   if (message.type === 'WT_FRAME_STATE_RESULT' && message.wtRequestId) {
@@ -837,6 +968,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           { type: 'RENDER_CAPTION', text: captionText, original: message.original },
           { frameId: 0 }
         )
+        .catch(() => {});
+      chrome.runtime
+        .sendMessage({
+          target: 'peer-engine',
+          type: 'PEER_CMD',
+          cmd: 'SEND_CAPTION',
+          text: captionText,
+          original: message.original,
+        })
         .catch(() => {});
     }
     return false;

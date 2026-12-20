@@ -172,8 +172,18 @@
       await ringtoneCtx.close().catch(() => {});
       ringtoneCtx = null;
     }
-    return { ok: true, translationActive: Boolean(stream) };
+    return {
+      ok: true,
+      translationActive: Boolean(stream),
+      roomActive: Boolean(self.__wtPeerRoomActive),
+    };
   }
+
+  self.__wtOffscreenAudio = {
+    playNotifyChime,
+    startRingtone,
+    stopRingtone,
+  };
 
   function notify(payload) {
     chrome.runtime.sendMessage(payload).catch(() => {});
@@ -679,7 +689,11 @@
       audioContext = null;
     }
     config = null;
-    return { ok: true, ringtoneActive: isRinging };
+    return {
+      ok: true,
+      ringtoneActive: isRinging,
+      roomActive: Boolean(self.__wtPeerRoomActive),
+    };
   }
 
   async function updateConfig(nextConfig = {}) {
@@ -721,7 +735,7 @@
       playNotifyChime().then((res) => {
         notifyTimeout = setTimeout(() => {
           notifyTimeout = null;
-          if (!stream && !isRinging) {
+          if (!stream && !isRinging && !self.__wtPeerRoomActive) {
             chrome.runtime.sendMessage({ type: 'OFFSCREEN_NOTIFY_DONE' }).catch(() => {});
           }
         }, 2500);
@@ -734,6 +748,7 @@
         ok: true,
         translationActive: Boolean(stream),
         ringtoneActive: isRinging,
+        roomActive: Boolean(self.__wtPeerRoomActive),
       });
       return false;
     }
