@@ -160,6 +160,8 @@
   let desiredCallMicMuted = false;
   let desiredCallCamOff = false;
   let isRejoiningCall = false;
+  let callReconnectTimer = null;
+  let callMediaAcquireAttempts = 0;
   let hasEverConnectedInRoom = false;
   let isCallTransitioning = false;
   let isMicMuted = false;
@@ -1885,7 +1887,27 @@
     });
   }
 
+  function clearCallReconnectTimer() {
+    if (callReconnectTimer) {
+      clearTimeout(callReconnectTimer);
+      callReconnectTimer = null;
+    }
+  }
+
+  function scheduleMaintainedCallRetry(delayMs = 1200, { forceDial = false } = {}) {
+    clearCallReconnectTimer();
+    if (!shouldMaintainCall || isCleaningUp) {
+      return;
+    }
+    callReconnectTimer = setTimeout(() => {
+      callReconnectTimer = null;
+      ensureMaintainedCallWithPeers({ forceDial });
+    }, delayMs);
+  }
+
   function stopCall({ notifyPeers = true, reason = '', preserveCallState = false } = {}) {
+    clearCallReconnectTimer();
+    callMediaAcquireAttempts = 0;
     if (notifyPeers && getOpenConnections().length > 0 && (isCallActive || mediaCalls.size > 0)) {
       broadcastToPeers({
         type: 'CALL_ENDED',
@@ -2108,6 +2130,9 @@
           // Peer likely reloaded or switched videos; keep call active until explicit CALL_ENDED.
           updateCallStatusText('Reconnecting call...', 'ringing');
           updateCallControlsUI();
+          if (connections.has(remotePeerId)) {
+            scheduleMaintainedCallRetry(1200);
+          }
         } else {
           stopCall({ notifyPeers: false, reason: `${peerName || 'Peer'} ended the call.` });
         }
@@ -2127,6 +2152,9 @@
         if (shouldMaintainCall) {
           updateCallStatusText('Reconnecting call...', 'ringing');
           updateCallControlsUI();
+          if (connections.has(remotePeerId)) {
+            scheduleMaintainedCallRetry(1400);
+          }
         } else {
           showAlert(
             'Media call failed to connect (NAT/firewall). Try adding free Metered TURN credentials in Settings.'
@@ -2139,7 +2167,7 @@
     });
   }
 
-  async function ensureMaintainedCallWithPeers() {
+  async function ensureMaintainedCallWithPeers({ forceDial = false } = {}) {
     if (
       !shouldMaintainCall ||
       isRejoiningCall ||
@@ -2161,8 +2189,13 @@
         updateCallStatusText('Rejoining call...', 'ringing');
         const stream = await acquireLocalMediaStream();
         if (!stream) {
+          callMediaAcquireAttempts += 1;
+          if (callMediaAcquireAttempts <= 3 && shouldMaintainCall && !isCleaningUp) {
+            scheduleMaintainedCallRetry(900);
+          }
           return;
         }
+        callMediaAcquireAttempts = 0;
         if (isCleaningUp || !peer || peer.destroyed || !shouldMaintainCall) {
           stopMediaTracks(stream);
           return;
@@ -2194,6 +2227,12 @@
         if (!isCallActive || !localStream || !peer || peer.destroyed || mediaCalls.has(entry.conn.peer)) {
           continue;
         }
+        // Let the lexicographically larger Peer ID initiate first to avoid dual-call glare;
+        // the lower ID waits briefly once, then dials if no incoming call arrived.
+        if (!forceDial && peer.id && entry.conn.peer && peer.id < entry.conn.peer) {
+          scheduleMaintainedCallRetry(950, { forceDial: true });
+          continue;
+        }
         const call = peer.call(entry.conn.peer, localStream, {
           metadata: { name: displayName, isReconnectCall: true },
         });
@@ -2214,6 +2253,9 @@
       updateCallControlsUI();
     } catch (err) {
       console.warn('[WatchTogether] Failed to resume call cleanly:', err);
+      if (shouldMaintainCall && !isCleaningUp && getOpenConnections().length > 0) {
+        scheduleMaintainedCallRetry(1500);
+      }
     } finally {
       isRejoiningCall = false;
     }
