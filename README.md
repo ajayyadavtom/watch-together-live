@@ -1,17 +1,28 @@
 # WatchTogether Live
 
-WatchTogether Live is a Chrome Manifest V3 extension for watching videos, movies, and music with friends. It synchronizes playback across supported pages and embedded players, and includes room chat, voice and video calls, reactions, bundled GIFs, and live translated captions.
+[![1-Click Install on Microsoft Edge](https://img.shields.io/badge/Microsoft_Edge-1--Click_Install_on_Microsoft_Edge-0078D7?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/watchtogether-live/febladnfacmefdjlmlmjolpfbpcjcfpf) [![Live Website](https://img.shields.io/badge/Live_Website-WatchTogether_Live-6366F1?style=for-the-badge&logo=googlechrome&logoColor=white)](https://ajayyadavtom.github.io/watch-together-live/)
+
+**[1-Click Install on Microsoft Edge](https://microsoftedge.microsoft.com/addons/detail/watchtogether-live/febladnfacmefdjlmlmjolpfbpcjcfpf)** · **[Live Website](https://ajayyadavtom.github.io/watch-together-live/)**
+
+WatchTogether Live is a Manifest V3 browser extension for watching videos, movies, and music with friends. It synchronizes playback across supported pages and embedded players, and includes room chat, voice and video calls, reactions, bundled GIFs, and live translated captions.
 
 ## Download and install
 
-The extension is not currently distributed through the Chrome Web Store. Download the [latest extension ZIP](https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip) and extract it before loading it.
+### Microsoft Edge (Recommended — 1-Click Install)
 
-1. Open `chrome://extensions` in Chrome (or the equivalent extensions page in Edge or Brave).
+Install directly from the official Microsoft Edge Add-ons store:
+**[1-Click Install on Microsoft Edge](https://microsoftedge.microsoft.com/addons/detail/watchtogether-live/febladnfacmefdjlmlmjolpfbpcjcfpf)**
+
+### Chrome, Brave & Other Chromium Browsers (Manual Load Unpacked)
+
+While Chrome Web Store review is pending, you can install manually using Developer mode. Download the [latest extension ZIP](https://github.com/ajayyadavtom/watch-together-live/raw/main/watch-together-live-extension.zip) and extract it before loading it.
+
+1. Open `chrome://extensions` in Chrome (or `brave://extensions` in Brave).
 2. Turn on **Developer mode**.
 3. Choose **Load unpacked** and select the extracted folder containing `manifest.json`.
 4. Open a video or music page. The WatchTogether mini dock appears at the right edge when media is detected. You can also open the drawer from the extension toolbar button or press **Alt + W**.
 
-To update an existing installation, download and extract the latest ZIP, select the new folder with **Load unpacked**, then reload the extension and refresh open media tabs. Chrome cannot load a ZIP file directly.
+To update a manual installation, download and extract the latest ZIP, select the new folder with **Load unpacked**, then reload the extension and refresh open media tabs. Chrome cannot load a ZIP file directly.
 
 ## Start a watch party
 
