@@ -56,7 +56,7 @@
   let isRemoteNavigating = false;
   let remoteNavigationTimer = null;
 
-  /** @type {Map<string, { conn: any, name: string, announced: boolean }>} */
+  /** @type {Map<string, { conn: any, nam e: string, announced: boolean }>} */
   const connections = new Map();
   const seenVideoEventIds = new Set();
 
