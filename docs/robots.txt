@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ajayyadavtom.github.io/watch-together-live/sitemap.xml
